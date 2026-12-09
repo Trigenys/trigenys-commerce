@@ -1,0 +1,127 @@
+import { lineTotal } from "./money.ts";
+import type { DebtBalance, Expense, Movement, Product } from "./types.ts";
+import { round3 } from "./stock.ts";
+
+export interface Totals {
+  sales: number;
+  purchases: number;
+  cogs: number;
+  profit: number;
+  losses: number;
+  expenses: number;
+  net: number;
+}
+
+export interface TopProduct {
+  product_id: string;
+  name: string;
+  qty: number;
+  unit: string;
+  sales: number;
+}
+
+export interface SummaryFigures extends Totals {
+  has_activity: boolean;
+  top_products: TopProduct[];
+  restock: Array<{ product_id: string; name: string; qty: number; unit: string }>;
+  sales_by_day: Array<{ date: string; sales: number }>;
+  missing_prices: number;
+  debts: { owed_to_us: number; we_owe: number };
+  previous: { sales: number; has_activity: boolean };
+}
+
+const ZERO: Totals = { sales: 0, purchases: 0, cogs: 0, profit: 0, losses: 0, expenses: 0, net: 0 };
+
+/**
+ * Totals of a set of journal rows. A cancellation is stored with the original type and a
+ * negated quantity, so plain sums already net out cancelled movements.
+ * `missing` counts sale lines without a price (profit may be under-estimated).
+ */
+export function computeTotals(movements: Movement[], expenses: Expense[]): Totals & { missing: number } {
+  const t = { ...ZERO, missing: 0 };
+  for (const m of movements) {
+    const qty = Math.abs(m.qty);
+    const sign = m.qty < 0 ? -1 : 1;
+    if (m.type === "out") {
+      const sold = -m.qty; // positive for a sale, negative for a cancelled sale
+      if (m.unit_price === null) t.missing += sold > 0 ? 1 : -1;
+      t.sales += Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_price ?? 0);
+      t.cogs += Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_cost ?? 0);
+    } else if (m.type === "in") {
+      t.purchases += sign * lineTotal(qty, m.unit_price ?? m.unit_cost ?? 0);
+    } else if (m.type === "loss") {
+      t.losses += -Math.sign(m.qty) * lineTotal(qty, m.unit_cost ?? 0);
+    }
+  }
+  for (const e of expenses) t.expenses += e.amount;
+  t.profit = t.sales - t.cogs;
+  t.net = t.profit - t.losses - t.expenses;
+  t.missing = Math.max(t.missing, 0);
+  return t;
+}
+
+export function topProducts(movements: Movement[], products: Product[], limit = 3): TopProduct[] {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const acc = new Map<string, { qty: number; sales: number }>();
+  for (const m of movements) {
+    if (m.type !== "out") continue;
+    const cur = acc.get(m.product_id) ?? { qty: 0, sales: 0 };
+    const sold = -m.qty;
+    cur.qty = round3(cur.qty + sold);
+    cur.sales += Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_price ?? 0);
+    acc.set(m.product_id, cur);
+  }
+  const rows: TopProduct[] = [];
+  for (const [id, v] of acc) {
+    const p = byId.get(id);
+    if (p && v.qty > 0) rows.push({ product_id: id, name: p.name, unit: p.unit, qty: v.qty, sales: v.sales });
+  }
+  return rows.sort((a, b) => b.sales - a.sales || b.qty - a.qty || a.name.localeCompare(b.name)).slice(0, limit);
+}
+
+export function salesByDay(movements: Movement[]): Array<{ date: string; sales: number }> {
+  const acc = new Map<string, number>();
+  for (const m of movements) {
+    if (m.type !== "out") continue;
+    const sold = -m.qty;
+    acc.set(m.business_date, (acc.get(m.business_date) ?? 0) + Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_price ?? 0));
+  }
+  return [...acc.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, sales]) => ({ date, sales }));
+}
+
+export function restockList(products: Product[], stock: Map<string, number>) {
+  return products
+    .filter((p) => p.threshold !== null && (stock.get(p.id) ?? 0) <= p.threshold)
+    .map((p) => ({ product_id: p.id, name: p.name, qty: round3(stock.get(p.id) ?? 0), unit: p.unit }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function debtTotals(balances: DebtBalance[]): { owed_to_us: number; we_owe: number } {
+  const out = { owed_to_us: 0, we_owe: 0 };
+  for (const b of balances) if (b.balance > 0) out[b.direction] += b.balance;
+  return out;
+}
+
+export function buildFigures(input: {
+  movements: Movement[];
+  expenses: Expense[];
+  previousMovements: Movement[];
+  previousExpenses: Expense[];
+  products: Product[];
+  stock: Map<string, number>;
+  debts: DebtBalance[];
+}): SummaryFigures {
+  const cur = computeTotals(input.movements, input.expenses);
+  const prev = computeTotals(input.previousMovements, input.previousExpenses);
+  const { missing, ...totals } = cur;
+  return {
+    ...totals,
+    has_activity: input.movements.length > 0 || input.expenses.length > 0,
+    top_products: topProducts(input.movements, input.products),
+    restock: restockList(input.products, input.stock),
+    sales_by_day: salesByDay(input.movements),
+    missing_prices: missing,
+    debts: debtTotals(input.debts),
+    previous: { sales: prev.sales, has_activity: input.previousMovements.length > 0 || input.previousExpenses.length > 0 },
+  };
+}

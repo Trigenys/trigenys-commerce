@@ -1,0 +1,730 @@
+import { classifyExpense } from "../core/categories.ts";
+import { composeStockAlert, composeSummary } from "../core/compose.ts";
+import { businessDate, inQuietHours, localTime, periodLabel, periodRange, previousPeriodRange, type Period } from "../core/dates.ts";
+import { DomainError, badRequest, forbidden, notFound } from "../core/errors.ts";
+import { sha256Hex } from "../core/hash.ts";
+import { closestCandidates, maskPhone, nameKey } from "../core/normalize.ts";
+import { assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
+import { crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
+import { buildFigures, type SummaryFigures } from "../core/summary.ts";
+import type { DebtEntry, Entitlement, Expense, Member, Movement, Product, Role, Shop } from "../core/types.ts";
+import * as v from "../core/validation.ts";
+import type { ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
+
+export interface Config {
+  cancelWindowMinutes: number;
+  quietStart: string;
+  quietEnd: string;
+  defaultCountryCode: string;
+  /** When false, entitlement is not consulted (ENTITLEMENT_URL unset). */
+  entitlementEnabled: boolean;
+  /** Behaviour when the entitlement service is unreachable. */
+  entitlementFailMode: "open" | "closed";
+}
+
+export const DEFAULT_CONFIG: Config = {
+  cancelWindowMinutes: 10,
+  quietStart: "21:30",
+  quietEnd: "07:00",
+  defaultCountryCode: "237",
+  entitlementEnabled: false,
+  entitlementFailMode: "open",
+};
+
+export interface Deps {
+  store: Store;
+  notify: NotifyClient;
+  entitlement: EntitlementClient;
+  charts: ChartsClient | null;
+  clock: Clock;
+  ids: Ids;
+  log: Logger;
+  config: Config;
+  /** Runs side effects (alerts) after the response, e.g. ctx.waitUntil. Awaited inline when absent. */
+  defer?: (p: Promise<unknown>) => void;
+}
+
+export interface Result {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+type Body = Record<string, unknown>;
+
+interface Outcome {
+  status: number;
+  body: Body;
+  ops: WriteOp[];
+  after?: () => Promise<void>;
+}
+
+export class CommerceService {
+  private readonly d: Deps;
+
+  constructor(deps: Deps) {
+    this.d = deps;
+  }
+
+  // ───────────────────────── idempotence ─────────────────────────
+
+  private async idempotent(scope: string, requestId: string, cmd: unknown, run: () => Promise<Outcome>): Promise<Result> {
+    const hash = await sha256Hex(`${scope}|${v.stableStringify(cmd)}`);
+    const replay = await this.replayOf(scope, requestId, hash);
+    if (replay) return replay;
+
+    const out = await run();
+    const record: IdempotencyRecord = {
+      scope,
+      request_id: requestId,
+      request_hash: hash,
+      status: out.status,
+      response: JSON.stringify(out.body),
+      created_at: this.d.clock.now().toISOString(),
+    };
+    const committed = await this.d.store.commit(record, out.ops);
+    if (committed === "conflict") {
+      const raced = await this.replayOf(scope, requestId, hash);
+      if (raced) return raced;
+      throw new DomainError("idempotency_conflict", 409, "Ce request_id est déjà utilisé avec un contenu différent.");
+    }
+    if (out.after) await this.runAfter(out.after);
+    return { status: out.status, body: out.body };
+  }
+
+  private async replayOf(scope: string, requestId: string, hash: string): Promise<Result | null> {
+    const rec = await this.d.store.getIdempotency(scope, requestId);
+    if (!rec) return null;
+    if (rec.request_hash !== hash) {
+      throw new DomainError("idempotency_conflict", 409, "Ce request_id est déjà utilisé avec un contenu différent.");
+    }
+    return { status: 200, body: { ...(JSON.parse(rec.response) as Body), duplicate: true } };
+  }
+
+  private async runAfter(fn: () => Promise<void>): Promise<void> {
+    const task = fn().catch((e: unknown) => this.d.log.error("after_hook_failed", { error: errMsg(e) }));
+    if (this.d.defer) this.d.defer(task);
+    else await task;
+  }
+
+  // ───────────────────────── gardes ─────────────────────────
+
+  private async loadShop(shopId: string): Promise<Shop> {
+    const shop = await this.d.store.getShop(shopId);
+    if (!shop) throw notFound("shop_not_found", "Boutique inconnue.");
+    return shop;
+  }
+
+  private async entitlementOf(accountId: string): Promise<Entitlement | null> {
+    if (!this.d.config.entitlementEnabled) return null;
+    try {
+      return await this.d.entitlement.get(accountId);
+    } catch (e) {
+      this.d.log.warn("entitlement_unavailable", { account_id: accountId, error: errMsg(e) });
+      if (this.d.config.entitlementFailMode === "closed") {
+        throw new DomainError("entitlement_unavailable", 503, "Abonnement impossible à vérifier pour le moment.");
+      }
+      return null;
+    }
+  }
+
+  private async writableShop(shopId: string): Promise<{ shop: Shop; ent: Entitlement | null }> {
+    const shop = await this.loadShop(shopId);
+    const ent = await this.entitlementOf(shop.account_id);
+    if (ent && (ent.state === "read_only" || ent.state === "dormant")) {
+      throw forbidden("read_only", "Abonnement terminé : la consultation reste possible, pas les ajouts.");
+    }
+    return { shop, ent };
+  }
+
+  private async requireMember(shopId: string, phone: string): Promise<Member> {
+    const m = await this.d.store.getMember(shopId, phone);
+    if (!m || m.removed_at) throw forbidden("not_member", "Ce numéro n'est pas membre de la boutique.");
+    return m;
+  }
+
+  /** Role of an optional reader. No actor means the least-privileged (seller) view. */
+  private async readerRole(shopId: string, actorPhone: string | null): Promise<Role | null> {
+    if (!actorPhone) return null;
+    const m = await this.d.store.getMember(shopId, actorPhone);
+    return m && !m.removed_at ? m.role : null;
+  }
+
+  private phone(o: Body, key: string): string {
+    return v.phone(o, key, this.d.config.defaultCountryCode);
+  }
+
+  private now(): Date {
+    return this.d.clock.now();
+  }
+
+  // ───────────────────────── comptes ─────────────────────────
+
+  async getMemberships(rawPhone: string): Promise<Result> {
+    const phone = v.phone({ phone: decodeURIComponent(rawPhone) }, "phone", this.d.config.defaultCountryCode);
+    const list = await this.d.store.membershipsOf(phone);
+    const first = list[0];
+    if (!first) throw notFound("unknown_member", "Numéro inconnu.");
+    return {
+      status: 200,
+      body: { account_id: first.account_id, shop_id: first.shop_id, role: first.role, shops: list },
+    };
+  }
+
+  async createAccount(raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const cmd = {
+      owner_phone: this.phone(o, "owner_phone"),
+      owner_name: v.optStr(o, "owner_name", 80),
+      shop_name: v.str(o, "shop_name", { max: 80 }),
+    };
+    return this.idempotent("account", requestId, cmd, async () => {
+      // Deterministic ids: a retried request re-uses the same account for the entitlement call.
+      const seed = await sha256Hex(`account:${requestId}`);
+      const accountId = `acc_${seed.slice(0, 20)}`;
+      const shopId = `shop_${seed.slice(20, 40)}`;
+      const at = this.now().toISOString();
+
+      let trialCreated = false;
+      if (this.d.config.entitlementEnabled) {
+        try {
+          await this.d.entitlement.createTrial(requestId, accountId);
+          trialCreated = true;
+        } catch (e) {
+          this.d.log.warn("trial_creation_failed", { account_id: accountId, error: errMsg(e) });
+          if (this.d.config.entitlementFailMode === "closed") {
+            throw new DomainError("entitlement_unavailable", 503, "Essai impossible à créer pour le moment.");
+          }
+        }
+      }
+      return {
+        status: 201,
+        body: { account_id: accountId, shop_id: shopId, role: "owner", trial_created: trialCreated },
+        ops: [
+          { t: "account", account: { id: accountId, created_at: at } },
+          { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.shop_name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
+          { t: "member", member: { shop_id: shopId, phone: cmd.owner_phone, name: cmd.owner_name, role: "owner", created_at: at, removed_at: null } },
+        ],
+      };
+    });
+  }
+
+  async createShop(accountId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const cmd = { author_phone: this.phone(o, "author_phone"), name: v.str(o, "name", { max: 80 }) };
+    return this.idempotent(`shop:${accountId}`, requestId, cmd, async () => {
+      const owned = (await this.d.store.membershipsOf(cmd.author_phone)).find((m) => m.account_id === accountId && m.role === "owner");
+      if (!owned) throw forbidden("not_member", "Seul le patron du compte peut ajouter une boutique.");
+      const ent = await this.entitlementOf(accountId);
+      if (ent && (ent.state === "read_only" || ent.state === "dormant")) throw forbidden("read_only", "Abonnement terminé.");
+      if (ent && (await this.d.store.countShops(accountId)) >= ent.features.shops_max) {
+        throw forbidden("limit_reached", "Nombre maximum de boutiques atteint pour votre formule.");
+      }
+      const at = this.now().toISOString();
+      const shopId = this.d.ids.next("shop");
+      return {
+        status: 201,
+        body: { shop_id: shopId },
+        ops: [
+          { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
+          { t: "member", member: { shop_id: shopId, phone: cmd.author_phone, name: null, role: "owner", created_at: at, removed_at: null } },
+        ],
+      };
+    });
+  }
+
+  // ───────────────────────── membres ─────────────────────────
+
+  async addMember(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const cmd = {
+      author_phone: this.phone(o, "author_phone"),
+      phone: this.phone(o, "phone"),
+      name: v.optStr(o, "name", 80),
+      role: v.role(o),
+    };
+    return this.idempotent(`member:${shopId}`, requestId, cmd, async () => {
+      const { ent } = await this.writableShop(shopId);
+      const actor = await this.requireMember(shopId, cmd.author_phone);
+      assertCan(canManageMember(actor.role, cmd.role), "Vous ne pouvez pas ajouter ce rôle.");
+      const existing = await this.d.store.getMember(shopId, cmd.phone);
+      if (existing && !existing.removed_at) throw new DomainError("member_exists", 409, "Ce numéro est déjà membre.");
+      if (ent) {
+        const active = (await this.d.store.listMembers(shopId)).filter((m) => !m.removed_at).length;
+        if (active >= ent.features.members_max) throw forbidden("limit_reached", "Nombre maximum de membres atteint pour votre formule.");
+      }
+      const member: Member = { shop_id: shopId, phone: cmd.phone, name: cmd.name, role: cmd.role, created_at: this.now().toISOString(), removed_at: null };
+      return { status: 201, body: { member: publicMember(member) }, ops: [{ t: "member", member }] };
+    });
+  }
+
+  async removeMember(shopId: string, rawPhone: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const target = v.phone({ phone: decodeURIComponent(rawPhone) }, "phone", this.d.config.defaultCountryCode);
+    const cmd = { author_phone: this.phone(o, "author_phone"), phone: target };
+    return this.idempotent(`member-remove:${shopId}`, requestId, cmd, async () => {
+      await this.writableShop(shopId);
+      const actor = await this.requireMember(shopId, cmd.author_phone);
+      const member = await this.d.store.getMember(shopId, target);
+      if (!member || member.removed_at) throw notFound("member_not_found", "Membre introuvable.");
+      assertCan(canManageMember(actor.role, member.role), "Vous ne pouvez pas retirer ce membre.");
+      // History is kept: movements keep their author_phone.
+      return {
+        status: 200,
+        body: { removed: true, phone: maskPhone(target) },
+        ops: [{ t: "member_remove", shop_id: shopId, phone: target, at: this.now().toISOString() }],
+      };
+    });
+  }
+
+  async updateSettings(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const cmd = { author_phone: this.phone(o, "author_phone"), summary_time: v.time(o, "summary_time") };
+    return this.idempotent(`settings:${shopId}`, requestId, cmd, async () => {
+      await this.writableShop(shopId);
+      const actor = await this.requireMember(shopId, cmd.author_phone);
+      assertCan(canChangeSettings(actor.role), "Réservé au patron et aux gérants.");
+      return {
+        status: 200,
+        body: { summary_time: cmd.summary_time },
+        ops: [{ t: "shop_settings", shop_id: shopId, summary_time: cmd.summary_time }],
+      };
+    });
+  }
+
+  // ───────────────────────── produits ─────────────────────────
+
+  async createProduct(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const cmd = {
+      name: v.str(o, "name", { max: 80 }),
+      aliases: v.stringList(o, "aliases"),
+      unit: v.str(o, "unit", { max: 20 }),
+      price: v.optXaf(o, "price"),
+      cost: v.optXaf(o, "cost"),
+      threshold: v.optQty(o, "threshold"),
+      author_phone: v.optPhone(o, "author_phone", this.d.config.defaultCountryCode),
+    };
+    return this.idempotent(`product:${shopId}`, requestId, cmd, async () => {
+      await this.writableShop(shopId);
+      if (cmd.author_phone) {
+        const actor = await this.requireMember(shopId, cmd.author_phone);
+        if (cmd.cost !== null) assertCan(canSetCost(actor.role), "Le prix d'achat est réservé au patron et aux gérants.");
+      }
+      const existing = await this.d.store.listProducts(shopId);
+      const keys = [...new Set([cmd.name, ...cmd.aliases].map(nameKey).filter(Boolean))];
+      const clash = existing.find((p) => p.keys.some((k) => keys.includes(k)));
+      if (clash) {
+        throw new DomainError("duplicate_product", 409, `« ${clash.name} » existe déjà.`, { product_id: clash.id });
+      }
+      const product: Product = {
+        id: this.d.ids.next("prd"),
+        shop_id: shopId,
+        name: cmd.name,
+        name_key: nameKey(cmd.name),
+        unit: cmd.unit,
+        price: cmd.price,
+        cost: cmd.cost,
+        threshold: cmd.threshold,
+        keys,
+        aliases: cmd.aliases,
+        created_at: this.now().toISOString(),
+      };
+      return { status: 201, body: { product: publicProduct(product) }, ops: [{ t: "product", product }] };
+    });
+  }
+
+  // ───────────────────────── mouvements ─────────────────────────
+
+  async recordMovement(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const type = v.oneOf(o, "type", v.MOVEMENT_TYPES);
+    const rawItems = o["items"];
+    if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) {
+      throw badRequest("« items » : 1 à 50 lignes attendues.", { field: "items" });
+    }
+    const items = rawItems.map((it) => {
+      const i = v.asObject(it);
+      return {
+        product: v.str(i, "product", { max: 100 }),
+        qty: v.qty(i, "qty", type === "adjust"),
+        unit: v.optStr(i, "unit", 20),
+        unit_price: v.optXaf(i, "unit_price"),
+      };
+    });
+    const cmd = {
+      type,
+      author_phone: this.phone(o, "author_phone"),
+      source: v.optStr(o, "source", 40) ?? "api",
+      items,
+      occurred_at: v.optInstant(o, "occurred_at"),
+    };
+    return this.idempotent(`movement:${shopId}`, requestId, cmd, async () => {
+      const { shop } = await this.writableShop(shopId);
+      await this.requireMember(shopId, cmd.author_phone);
+
+      const products = await this.d.store.listProducts(shopId);
+      const resolved = items.map((it) => ({ it, product: resolveProduct(it.product, products) ?? products.find((p) => p.id === it.product) ?? null }));
+      const unknown = resolved.filter((r) => !r.product).map((r) => r.it.product);
+      if (unknown.length) throw unknownProductError(unknown, products);
+      for (const { it, product } of resolved) {
+        if (product && it.unit && !sameUnit(it.unit, product.unit)) {
+          throw new DomainError("unit_mismatch", 422, `« ${product.name} » se compte en ${product.unit}, pas en ${it.unit}.`, { product_id: product.id, expected_unit: product.unit });
+        }
+      }
+
+      const now = this.now();
+      const occurredAt = cmd.occurred_at ?? now.toISOString();
+      const date = businessDate(new Date(occurredAt), shop.timezone);
+      const batchId = this.d.ids.next("batch");
+      const before = await this.d.store.stock(shopId);
+      const running = new Map(before);
+      const ops: WriteOp[] = [];
+      const ids: string[] = [];
+      const touched = new Map<string, Product>();
+
+      for (const { it, product } of resolved) {
+        if (!product) continue;
+        touched.set(product.id, product);
+        const current = running.get(product.id) ?? 0;
+        const delta = deltaFor(type, it.qty, current);
+        running.set(product.id, round3(current + delta));
+        if (delta === 0) continue;
+        const movement: Movement = {
+          id: this.d.ids.next("mov"),
+          shop_id: shopId,
+          product_id: product.id,
+          type,
+          qty: delta,
+          unit_price: it.unit_price ?? (type === "out" ? product.price : type === "in" ? product.cost : null),
+          unit_cost: product.cost,
+          author_phone: cmd.author_phone,
+          source: cmd.source,
+          occurred_at: occurredAt,
+          business_date: date,
+          batch_id: batchId,
+          cancels_id: null,
+          created_at: now.toISOString(),
+        };
+        ids.push(movement.id);
+        ops.push({ t: "movement", movement });
+      }
+
+      const crossings = [...touched.values()].filter((p) => crossesThreshold(p.threshold, before.get(p.id) ?? 0, running.get(p.id) ?? 0));
+      const stock = [...touched.values()].map((p) => stockLine(p, running.get(p.id) ?? 0));
+      return {
+        status: 201,
+        body: { movement_ids: ids, stock, unknown_products: [] },
+        ops,
+        after: () => this.alertCrossings(shop, crossings.map((p) => stockLine(p, running.get(p.id) ?? 0))),
+      };
+    });
+  }
+
+  async cancelMovement(shopId: string, movementId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const cmd = { author_phone: this.phone(o, "author_phone"), movement_id: movementId };
+    return this.idempotent(`cancel:${shopId}`, requestId, cmd, async () => {
+      await this.writableShop(shopId);
+      const actor = await this.requireMember(shopId, cmd.author_phone);
+      const original = await this.d.store.getMovement(movementId);
+      if (!original || original.shop_id !== shopId) throw notFound("movement_not_found", "Mouvement introuvable.");
+      if (original.cancels_id) throw new DomainError("not_cancellable", 409, "Une annulation ne peut pas être annulée.");
+      if (await this.d.store.isCancelled(movementId)) throw new DomainError("already_cancelled", 409, "Ce mouvement est déjà annulé.");
+
+      const now = this.now();
+      if (!canCancelAny(actor.role)) {
+        if (original.author_phone !== actor.phone) throw forbidden("forbidden", "Vous ne pouvez annuler que vos propres saisies.");
+        const ageMin = (now.getTime() - new Date(original.created_at).getTime()) / 60000;
+        if (ageMin > this.d.config.cancelWindowMinutes) {
+          throw forbidden("cancel_window_expired", `Annulation possible ${this.d.config.cancelWindowMinutes} minutes après la saisie. Demandez au patron ou au gérant.`);
+        }
+      }
+      const inverse: Movement = {
+        ...original,
+        id: this.d.ids.next("mov"),
+        qty: -original.qty,
+        author_phone: actor.phone,
+        source: "cancel",
+        cancels_id: original.id,
+        created_at: now.toISOString(),
+        occurred_at: now.toISOString(),
+      };
+      const products = await this.d.store.listProducts(shopId);
+      const product = products.find((p) => p.id === original.product_id);
+      const current = (await this.d.store.stock(shopId)).get(original.product_id) ?? 0;
+      const stock = product ? [stockLine(product, round3(current + inverse.qty))] : [];
+      return { status: 201, body: { movement_id: inverse.id, cancelled_id: original.id, stock }, ops: [{ t: "movement", movement: inverse }] };
+    });
+  }
+
+  // ───────────────────────── dépenses et dettes ─────────────────────────
+
+  async recordExpense(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const cmd = {
+      amount: v.xaf(o, "amount"),
+      label: v.str(o, "label", { max: 120 }),
+      author_phone: this.phone(o, "author_phone"),
+      category: v.optStr(o, "category", 40),
+      occurred_at: v.optInstant(o, "occurred_at"),
+    };
+    return this.idempotent(`expense:${shopId}`, requestId, cmd, async () => {
+      const { shop } = await this.writableShop(shopId);
+      const actor = await this.requireMember(shopId, cmd.author_phone);
+      assertCan(canRecordExpense(actor.role), "Les dépenses sont réservées au patron et aux gérants.");
+      const occurredAt = cmd.occurred_at ?? this.now().toISOString();
+      const expense: Expense = {
+        id: this.d.ids.next("exp"),
+        shop_id: shopId,
+        amount: cmd.amount,
+        label: cmd.label,
+        category: cmd.category ?? classifyExpense(cmd.label),
+        author_phone: cmd.author_phone,
+        occurred_at: occurredAt,
+        business_date: businessDate(new Date(occurredAt), shop.timezone),
+      };
+      return { status: 201, body: { expense_id: expense.id, category: expense.category }, ops: [{ t: "expense", expense }] };
+    });
+  }
+
+  async recordDebt(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const kind = o["kind"] === undefined ? "new" : v.oneOf(o, "kind", ["new", "repayment"] as const);
+    const cmd = {
+      who: v.str(o, "who", { max: 80 }),
+      amount: v.xaf(o, "amount"),
+      direction: v.oneOf(o, "direction", v.DIRECTIONS),
+      kind,
+      author_phone: v.optPhone(o, "author_phone", this.d.config.defaultCountryCode),
+    };
+    return this.idempotent(`debt:${shopId}`, requestId, cmd, async () => {
+      const { shop } = await this.writableShop(shopId);
+      if (cmd.author_phone) await this.requireMember(shopId, cmd.author_phone);
+      const now = this.now();
+      const entry: DebtEntry = {
+        id: this.d.ids.next("debt"),
+        shop_id: shopId,
+        who: cmd.who,
+        who_key: nameKey(cmd.who),
+        direction: cmd.direction,
+        kind: cmd.kind,
+        amount: cmd.amount,
+        author_phone: cmd.author_phone,
+        created_at: now.toISOString(),
+        business_date: businessDate(now, shop.timezone),
+      };
+      const balances = await this.d.store.debtBalances(shopId);
+      const previous = balances.find((b) => nameKey(b.who) === entry.who_key && b.direction === entry.direction)?.balance ?? 0;
+      const balance = previous + (entry.kind === "new" ? entry.amount : -entry.amount);
+      return { status: 201, body: { debt_id: entry.id, who: cmd.who, direction: cmd.direction, balance }, ops: [{ t: "debt", entry }] };
+    });
+  }
+
+  async listDebts(shopId: string): Promise<Result> {
+    await this.loadShop(shopId);
+    const debts = (await this.d.store.debtBalances(shopId)).filter((b) => b.balance > 0);
+    return { status: 200, body: { debts } };
+  }
+
+  // ───────────────────────── lectures ─────────────────────────
+
+  async getStock(shopId: string, q: string | null): Promise<Result> {
+    await this.loadShop(shopId);
+    const products = await this.d.store.listProducts(shopId);
+    const stock = await this.d.store.stock(shopId);
+    let selected = products;
+    let candidates: unknown[] | undefined;
+    if (q && nameKey(q)) {
+      const key = nameKey(q);
+      selected = products.filter((p) => p.keys.some((k) => k === key || k.includes(key)) || p.id === q);
+      if (selected.length === 0) {
+        candidates = closestCandidates(q, products.map((p) => ({ id: p.id, name: p.name, keys: p.keys })));
+      }
+    }
+    const lines = selected.map((p) => stockLine(p, stock.get(p.id) ?? 0)).sort((a, b) => a.name.localeCompare(b.name));
+    return { status: 200, body: { stock: lines, ...(candidates ? { candidates } : {}) } };
+  }
+
+  async getSummary(shopId: string, periodRaw: string | null, dateRaw: string | null, actorPhone: string | null): Promise<Result> {
+    const shop = await this.loadShop(shopId);
+    const period = v.period(periodRaw);
+    const date = dateRaw ? v.isoDate(dateRaw) : businessDate(this.now(), shop.timezone);
+    const role = await this.readerRole(shopId, actorPhone);
+    const figures = await this.figuresFor(shop, period, date);
+    const view = canSeeMargins(role) ? "full" : "seller";
+    const range = periodRange(period, date);
+    return {
+      status: 200,
+      body: {
+        period,
+        date,
+        from: range.from,
+        to: range.to,
+        label: periodLabel(period, date),
+        view,
+        figures: view === "full" ? figures : sellerFigures(figures),
+        text: composeSummary(period, date, figures, view),
+      },
+    };
+  }
+
+  private async figuresFor(shop: Shop, period: Period, date: string): Promise<SummaryFigures> {
+    const range = periodRange(period, date);
+    const prev = previousPeriodRange(period, date);
+    const s = this.d.store;
+    const [products, stock, movements, expenses, previousMovements, previousExpenses, debts] = await Promise.all([
+      s.listProducts(shop.id),
+      s.stock(shop.id),
+      s.movementsBetween(shop.id, range.from, range.to),
+      s.expensesBetween(shop.id, range.from, range.to),
+      s.movementsBetween(shop.id, prev.from, prev.to),
+      s.expensesBetween(shop.id, prev.from, prev.to),
+      s.debtBalances(shop.id),
+    ]);
+    return buildFigures({ movements, expenses, previousMovements, previousExpenses, products, stock, debts });
+  }
+
+  // ───────────────────────── planification ─────────────────────────
+
+  async getSchedule(shopId: string): Promise<Result> {
+    const shop = await this.loadShop(shopId);
+    return { status: 200, body: { summary_time: shop.summary_time, timezone: shop.timezone, recipients: await this.recipients(shopId) } };
+  }
+
+  private async recipients(shopId: string): Promise<string[]> {
+    return (await this.d.store.listMembers(shopId)).filter((m) => !m.removed_at && receivesReports(m.role)).map((m) => m.phone);
+  }
+
+  /** Called by Notify at the shop's summary time. Writes nothing here: Notify de-duplicates on the idempotency key. */
+  async runSummaryJob(raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    v.requestId(o);
+    const accountId = v.str(o, "account_id", { max: 80 });
+    const shopId = v.str(o, "shop_id", { max: 80 });
+    const period = v.period(v.str(o, "period"));
+    const date = v.isoDate(v.str(o, "date"));
+    const shop = await this.loadShop(shopId);
+    if (shop.account_id !== accountId) throw forbidden("shop_mismatch", "Cette boutique n'appartient pas à ce compte.");
+
+    const ent = await this.entitlementOf(accountId);
+    if (ent?.state === "dormant") return { status: 200, body: { sent: false, reason: "dormant" } };
+    const figures = await this.figuresFor(shop, period, date);
+    if (!figures.has_activity) return { status: 200, body: { sent: false, reason: "no_activity" } };
+    const to = await this.recipients(shopId);
+    if (to.length === 0) return { status: 200, body: { sent: false, reason: "no_recipients" } };
+
+    const text = composeSummary(period, date, figures, "full");
+    const media = ent?.features.charts && this.d.charts ? await this.chartFor(shop, period, date, figures) : null;
+    const baseKey = `summary:${shopId}:${period}:${date}`;
+    const failures: string[] = [];
+    for (const phone of to) {
+      try {
+        await this.d.notify.send({
+          tenant_id: accountId,
+          to: phone,
+          idempotency_key: await this.keyFor(baseKey, phone, to.length),
+          text,
+          ...(media ? { media } : {}),
+          ...(period === "day" ? { template: { name: "daily_summary", params: { shop_name: shop.name, date } } } : {}),
+        });
+      } catch (e) {
+        failures.push(maskPhone(phone));
+        this.d.log.error("summary_send_failed", { shop_id: shopId, to: maskPhone(phone), error: errMsg(e) });
+      }
+    }
+    if (failures.length) throw new DomainError("notify_failed", 502, "Envoi du bilan impossible pour le moment.", { failed: failures });
+    return { status: 200, body: { sent: true, recipients: to.length, chart: media !== null } };
+  }
+
+  private async chartFor(shop: Shop, period: Period, date: string, f: SummaryFigures) {
+    try {
+      const byDay = period !== "day";
+      const labels = byDay ? f.sales_by_day.map((d) => d.date.slice(5)) : f.top_products.map((p) => p.name);
+      const values = byDay ? f.sales_by_day.map((d) => d.sales) : f.top_products.map((p) => p.sales);
+      if (labels.length === 0) return null;
+      const label = periodLabel(period, date);
+      const res = await this.d.charts!.render(`chart:${shop.id}:${period}:${date}`, {
+        kind: "bar",
+        title: `Ventes — ${label}`,
+        labels,
+        series: [{ name: "Ventes", values }],
+        unit: "XAF",
+        theme: "light",
+      });
+      return { url: res.url, mime: "image/png", caption: `Ventes — ${label}` };
+    } catch (e) {
+      this.d.log.warn("chart_failed", { shop_id: shop.id, error: errMsg(e) });
+      return null; // the text summary is still sent
+    }
+  }
+
+  // ───────────────────────── alertes de rupture ─────────────────────────
+
+  private async alertCrossings(shop: Shop, lines: ReturnType<typeof stockLine>[]): Promise<void> {
+    if (lines.length === 0) return;
+    const now = this.now();
+    if (inQuietHours(localTime(now, shop.timezone), this.d.config.quietStart, this.d.config.quietEnd)) {
+      this.d.log.info("alert_deferred_quiet_hours", { shop_id: shop.id, products: lines.length });
+      return; // the next summary lists these products under "À racheter"
+    }
+    const date = businessDate(now, shop.timezone);
+    const to = await this.recipients(shop.id);
+    if (to.length === 0) return;
+    for (const line of lines) {
+      if (!(await this.d.store.claimAlert(line.product_id, date))) continue; // already alerted today
+      try {
+        const baseKey = `alert:${line.product_id}:${date}`;
+        for (const phone of to) {
+          await this.d.notify.send({
+            tenant_id: shop.account_id,
+            to: phone,
+            idempotency_key: await this.keyFor(baseKey, phone, to.length),
+            text: composeStockAlert(line),
+            template: { name: "stock_alert", params: { product: line.name, qty: line.qty, unit: line.unit } },
+          });
+        }
+      } catch (e) {
+        await this.d.store.releaseAlert(line.product_id, date); // let a later movement retry
+        this.d.log.error("alert_send_failed", { shop_id: shop.id, product_id: line.product_id, error: errMsg(e) });
+      }
+    }
+  }
+
+  /** The contract key, suffixed per recipient only when several people receive the same message. */
+  private async keyFor(base: string, phone: string, recipients: number): Promise<string> {
+    return recipients > 1 ? `${base}:${(await sha256Hex(phone)).slice(0, 8)}` : base;
+  }
+}
+
+function sellerFigures(f: SummaryFigures) {
+  return {
+    sales: f.sales,
+    has_activity: f.has_activity,
+    top_products: f.top_products,
+    restock: f.restock,
+    sales_by_day: f.sales_by_day,
+    previous: f.previous,
+  };
+}
+
+function publicProduct(p: Product) {
+  return { id: p.id, name: p.name, unit: p.unit, aliases: p.aliases, price: p.price, cost: p.cost, threshold: p.threshold };
+}
+
+function publicMember(m: Member) {
+  return { phone: maskPhone(m.phone), name: m.name, role: m.role };
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

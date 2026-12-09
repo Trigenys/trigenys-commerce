@@ -1,0 +1,32 @@
+{
+  // Configuration de production lue par AppFactory (recette D1 « migrations »).
+  // Garder le placeholder database_id : AppFactory injecte l'UUID dans une copie temporaire.
+  "name": "trigenys-commerce-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "trigenys-commerce-db",
+      "database_id": "REPLACE_AFTER_WRANGLER_D1_CREATE",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Variables non secrètes. Entitlement et Charts ne sont pas encore déployés : URL vides, le service reste sans eux.
+  "vars": {
+    "NOTIFY_URL": "https://trigenys-notify-staging-api.lawrynnjennifer.workers.dev",
+    "ENTITLEMENT_URL": "",
+    "CHARTS_URL": "",
+    "CANCEL_WINDOW_MINUTES": "10",
+    "QUIET_START": "21:30",
+    "QUIET_END": "07:00",
+    "DEFAULT_COUNTRY_CODE": "237",
+    "ENTITLEMENT_FAIL_MODE": "open"
+  }
+  // Secrets (jamais ici) : TOKEN_ELI, TOKEN_NOTIFY, NOTIFY_TOKEN, ENTITLEMENT_TOKEN, CHARTS_TOKEN
+}
