@@ -78,7 +78,7 @@ Les tests d'intégration appliquent les vrais fichiers `migrations/*.sql` sur un
 
 Le provisionnement passe par AppFactory (recette `typescript-wrangler` + porte `d1`), comme `trigenys-storage` : aucun identifiant Cloudflare dans ce dépôt, aucun `wrangler d1 create` manuel.
 
-- `.appfactory/worker.json` : demande (Worker `trigenys-commerce-api`, racine `/`, `d1.recipe = migrations`).
+- `.appfactory/worker.json` : demande (Worker `trigenys-commerce-prod`, racine `/`, `d1.recipe = migrations`).
 - `.github/workflows/appfactory-infrastructure.yml` : appelle `POST /infrastructure/worker` avec l'identité OIDC GitHub (sur `main`, quand `worker.json` ou le workflow changent, ou à la demande).
 - `wrangler.production.jsonc` : config de production. Garder le placeholder `database_id` : AppFactory crée ou retrouve la base `trigenys-commerce-db`, injecte son UUID dans une copie temporaire, applique les migrations (`d1 migrations apply --remote`) puis déploie. `wrangler.jsonc` reste la config de développement local.
 
