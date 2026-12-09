@@ -1,0 +1,109 @@
+import type {
+  Account,
+  DebtBalance,
+  DebtEntry,
+  Entitlement,
+  Expense,
+  Member,
+  Movement,
+  Product,
+  Shop,
+} from "./core/types.ts";
+
+/** One atomic write. A commit applies all operations or none. */
+export type WriteOp =
+  | { t: "account"; account: Account }
+  | { t: "shop"; shop: Shop }
+  | { t: "member"; member: Member }
+  | { t: "member_remove"; shop_id: string; phone: string; at: string }
+  | { t: "shop_settings"; shop_id: string; summary_time: string }
+  | { t: "product"; product: Product }
+  | { t: "movement"; movement: Movement }
+  | { t: "expense"; expense: Expense }
+  | { t: "debt"; entry: DebtEntry };
+
+export interface IdempotencyRecord {
+  scope: string;
+  request_id: string;
+  request_hash: string;
+  status: number;
+  response: string;
+  created_at: string;
+}
+
+export interface Membership {
+  account_id: string;
+  shop_id: string;
+  shop_name: string;
+  role: Member["role"];
+}
+
+/** Persistence port. Implemented over D1 in production and over node:sqlite in tests. */
+export interface Store {
+  getIdempotency(scope: string, requestId: string): Promise<IdempotencyRecord | null>;
+  /** Applies `ops` and the idempotency record atomically. Returns "conflict" if the key already exists. */
+  commit(record: IdempotencyRecord, ops: WriteOp[]): Promise<"ok" | "conflict">;
+
+  getShop(shopId: string): Promise<Shop | null>;
+  countShops(accountId: string): Promise<number>;
+  getMember(shopId: string, phone: string): Promise<Member | null>;
+  listMembers(shopId: string): Promise<Member[]>;
+  membershipsOf(phone: string): Promise<Membership[]>;
+
+  listProducts(shopId: string): Promise<Product[]>;
+  stock(shopId: string): Promise<Map<string, number>>;
+  getMovement(movementId: string): Promise<Movement | null>;
+  isCancelled(movementId: string): Promise<boolean>;
+  movementsBetween(shopId: string, from: string, to: string): Promise<Movement[]>;
+  expensesBetween(shopId: string, from: string, to: string): Promise<Expense[]>;
+  debtBalances(shopId: string): Promise<DebtBalance[]>;
+
+  /** Inserts the (product, date) alert marker. True if it was newly inserted. */
+  claimAlert(productId: string, date: string): Promise<boolean>;
+  releaseAlert(productId: string, date: string): Promise<void>;
+}
+
+export interface NotifyMessage {
+  tenant_id: string;
+  to: string;
+  idempotency_key: string;
+  text: string;
+  media?: { url: string; mime: string; caption?: string };
+  template?: { name: string; params: Record<string, unknown> };
+}
+
+export interface NotifyClient {
+  send(message: NotifyMessage): Promise<void>;
+}
+
+export interface EntitlementClient {
+  get(accountId: string): Promise<Entitlement>;
+  createTrial(requestId: string, accountId: string): Promise<void>;
+}
+
+export interface ChartSpec {
+  kind: "bar" | "line" | "donut";
+  title: string;
+  labels: string[];
+  series: Array<{ name: string; values: number[] }>;
+  unit?: string;
+  theme: "light" | "dark";
+}
+
+export interface ChartsClient {
+  render(requestId: string, spec: ChartSpec): Promise<{ url: string; expires_at: string }>;
+}
+
+export interface Clock {
+  now(): Date;
+}
+
+export interface Ids {
+  next(prefix: string): string;
+}
+
+export interface Logger {
+  info(event: string, fields?: Record<string, unknown>): void;
+  warn(event: string, fields?: Record<string, unknown>): void;
+  error(event: string, fields?: Record<string, unknown>): void;
+}

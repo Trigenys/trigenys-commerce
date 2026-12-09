@@ -1,0 +1,25 @@
+{
+  "name": "@trigenys/trigenys-commerce",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-reporter=dot \"test/**/*.test.ts\"",
+    "test:unit": "node --test \"test/unit/*.test.ts\"",
+    "test:integration": "node --test \"test/integration/*.test.ts\"",
+    "check": "npm run typecheck && npm test",
+    "bundle:check": "wrangler deploy --dry-run --outdir .wrangler-dry-run",
+    "dev": "wrangler dev",
+    "d1:migrate:local": "wrangler d1 migrations apply trigenys-commerce-db --local",
+    "d1:migrate:remote": "wrangler d1 migrations apply trigenys-commerce-db --remote"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3",
+    "wrangler": "4.44.0"
+  }
+}

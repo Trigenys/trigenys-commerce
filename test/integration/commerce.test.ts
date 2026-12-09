@@ -1,0 +1,594 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { MANAGER, OWNER, SELLER, STRANGER, TOKEN_ELI, TOKEN_NOTIFY, addProduct, makeHarness, seedShop } from "../support/harness.ts";
+
+const mv = (shop: string, body: Record<string, unknown>) => [`/v1/shops/${shop}/movements`, body] as const;
+
+describe("comptes et membres", () => {
+  it("crée le compte, la boutique, le patron et l'essai", async () => {
+    const h = makeHarness();
+    const r = await h.call("POST", "/v1/accounts", { request_id: "a1", owner_phone: "677 00 00 01", owner_name: "Awa", shop_name: "Chez Awa" });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.role, "owner");
+    assert.equal(r.body.trial_created, true);
+    assert.equal(h.entitlement.trials.length, 1);
+    assert.equal(h.entitlement.trials[0]!.accountId, r.body.account_id);
+
+    const m = await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`);
+    assert.equal(m.status, 200);
+    assert.equal(m.body.account_id, r.body.account_id);
+    assert.equal(m.body.shop_id, r.body.shop_id);
+    assert.equal(m.body.role, "owner");
+    assert.equal(m.body.shops.length, 1);
+  });
+
+  it("numéro inconnu : 404", async () => {
+    const h = makeHarness();
+    const r = await h.call("GET", `/v1/members/${encodeURIComponent(STRANGER)}`);
+    assert.equal(r.status, 404);
+    assert.equal(r.body.error.code, "unknown_member");
+  });
+
+  it("rejouer la création de compte : 200, même réponse, zéro écriture, un seul essai", async () => {
+    const h = makeHarness();
+    const body = { request_id: "a1", owner_phone: OWNER, owner_name: "Awa", shop_name: "Chez Awa" };
+    const first = await h.call("POST", "/v1/accounts", body);
+    const writes = h.d1.writes;
+    const second = await h.call("POST", "/v1/accounts", body);
+    assert.equal(second.status, 200);
+    assert.equal(second.body.duplicate, true);
+    assert.equal(second.body.account_id, first.body.account_id);
+    assert.equal(h.d1.writes, writes, "aucune écriture au second appel");
+    assert.equal(h.entitlement.trials.length, 1);
+  });
+
+  it("même request_id avec un autre contenu : 409", async () => {
+    const h = makeHarness();
+    await h.call("POST", "/v1/accounts", { request_id: "a1", owner_phone: OWNER, owner_name: "Awa", shop_name: "A" });
+    const r = await h.call("POST", "/v1/accounts", { request_id: "a1", owner_phone: OWNER, owner_name: "Awa", shop_name: "B" });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, "idempotency_conflict");
+  });
+
+  it("l'essai impossible à créer ne bloque pas la création en mode ouvert", async () => {
+    const h = makeHarness();
+    h.entitlement.unreachable = true;
+    const r = await h.call("POST", "/v1/accounts", { request_id: "a1", owner_phone: OWNER, shop_name: "A" });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.trial_created, false);
+  });
+
+  it("mode fermé : essai impossible => 503 et rien d'écrit", async () => {
+    const h = makeHarness({ entitlementFailMode: "closed" });
+    h.entitlement.unreachable = true;
+    const before = h.d1.writes;
+    const r = await h.call("POST", "/v1/accounts", { request_id: "a1", owner_phone: OWNER, shop_name: "A" });
+    assert.equal(r.status, 503);
+    assert.equal(h.d1.writes, before);
+  });
+
+  it("rôles : le gérant ajoute un vendeur, pas un gérant ; le vendeur n'ajoute personne", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const ok = await h.call("POST", `/v1/shops/${shop_id}/members`, { request_id: "m1", author_phone: MANAGER, phone: "+237677000010", role: "seller" });
+    assert.equal(ok.status, 201);
+    const ko = await h.call("POST", `/v1/shops/${shop_id}/members`, { request_id: "m2", author_phone: MANAGER, phone: "+237677000011", role: "manager" });
+    assert.equal(ko.status, 403);
+    const ko2 = await h.call("POST", `/v1/shops/${shop_id}/members`, { request_id: "m3", author_phone: SELLER, phone: "+237677000012", role: "seller" });
+    assert.equal(ko2.status, 403);
+  });
+
+  it("limite de membres de la formule", async () => {
+    const h = makeHarness();
+    h.entitlement.membersMax = 3;
+    const { shop_id } = await seedShop(h); // 3 membres
+    const r = await h.call("POST", `/v1/shops/${shop_id}/members`, { request_id: "m9", author_phone: OWNER, phone: "+237677000020", role: "seller" });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.error.code, "limit_reached");
+  });
+
+  it("un membre retiré ne peut plus écrire", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const rm = await h.call("POST", `/v1/shops/${shop_id}/members/${encodeURIComponent(SELLER)}/remove`, { request_id: "rm1", author_phone: OWNER });
+    assert.equal(rm.status, 200);
+    assert.ok(!JSON.stringify(rm.body).includes(SELLER), "numéro masqué");
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce" });
+    const r = await h.call("POST", ...mv(shop_id, { request_id: "x", type: "in", author_phone: SELLER, items: [{ product: "savon", qty: 1 }] }));
+    assert.equal(r.status, 403);
+    assert.equal(r.body.error.code, "not_member");
+  });
+});
+
+describe("produits et mouvements", () => {
+  it("résout nom, alias, casse, accents et identifiant ; le stock est la somme des mouvements", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const id = await addProduct(h, shop_id, { name: "Savon Marseille", aliases: ["savon vert"], unit: "pièce", price: 500, cost: 300, threshold: 5 });
+
+    const a = await h.call("POST", ...mv(shop_id, { request_id: "r1", type: "in", author_phone: OWNER, source: "text", items: [{ product: "SAVON  marseille", qty: 20 }] }));
+    assert.equal(a.status, 201);
+    assert.equal(a.body.movement_ids.length, 1);
+    assert.deepEqual(a.body.unknown_products, []);
+    assert.equal(a.body.stock[0].qty, 20);
+
+    const b = await h.call("POST", ...mv(shop_id, { request_id: "r2", type: "out", author_phone: SELLER, items: [{ product: "Savon Vert", qty: 3 }, { product: id, qty: 2 }] }));
+    assert.equal(b.status, 201);
+    assert.equal(b.body.movement_ids.length, 2);
+
+    const s = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`);
+    assert.equal(s.body.stock[0].qty, 15);
+    assert.equal(s.body.stock[0].below_threshold, false);
+    assert.equal("cost" in s.body.stock[0], false, "le stock ne montre jamais le coût");
+  });
+
+  it("produit inconnu : 422 avec candidats, aucune écriture", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce" });
+    await addProduct(h, shop_id, { name: "Sucre", unit: "kg" });
+    const before = h.d1.writes;
+    const r = await h.call("POST", ...mv(shop_id, { request_id: "u1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }, { product: "Savonn", qty: 1 }, { product: "xyzzy", qty: 1 }] }));
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.code, "unknown_product");
+    const unknown = r.body.error.details.unknown_products as Array<{ name: string; candidates: unknown[] }>;
+    assert.ok(unknown.some((u) => u.name === "xyzzy"));
+    assert.equal(h.d1.writes, before, "rien n'est écrit si une ligne est inconnue");
+  });
+
+  it("rejouer un mouvement : 200, mêmes ids, zéro écriture, stock inchangé", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce" });
+    const body = { request_id: "r1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 10 }] };
+    const first = await h.call("POST", ...mv(shop_id, body));
+    const writes = h.d1.writes;
+    const again = await h.call("POST", ...mv(shop_id, body));
+    assert.equal(again.status, 200);
+    assert.equal(again.body.duplicate, true);
+    assert.deepEqual(again.body.movement_ids, first.body.movement_ids);
+    assert.equal(h.d1.writes, writes);
+    const s = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`);
+    assert.equal(s.body.stock[0].qty, 10);
+  });
+
+  it("unité incohérente : 422 unit_mismatch", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Sucre", unit: "kg" });
+    const r = await h.call("POST", ...mv(shop_id, { request_id: "r1", type: "in", author_phone: OWNER, items: [{ product: "sucre", qty: 2, unit: "litre" }] }));
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.code, "unit_mismatch");
+  });
+
+  it("inventaire (adjust) : le stock devient la quantité comptée", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Sucre", unit: "kg" });
+    await h.call("POST", ...mv(shop_id, { request_id: "r1", type: "in", author_phone: OWNER, items: [{ product: "sucre", qty: 10 }] }));
+    const adj = await h.call("POST", ...mv(shop_id, { request_id: "r2", type: "adjust", author_phone: OWNER, items: [{ product: "sucre", qty: 7.5 }] }));
+    assert.equal(adj.body.stock[0].qty, 7.5);
+    const zero = await h.call("POST", ...mv(shop_id, { request_id: "r3", type: "adjust", author_phone: OWNER, items: [{ product: "sucre", qty: 0 }] }));
+    assert.equal(zero.body.stock[0].qty, 0);
+  });
+
+  it("produit en double (nom ou alias) : 409", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", aliases: ["sabon"], unit: "pièce" });
+    const r = await h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "p2", name: "SABON", unit: "pièce" });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, "duplicate_product");
+  });
+
+  it("le vendeur ne fixe pas le prix d'achat", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const r = await h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "p1", author_phone: SELLER, name: "Savon", unit: "pièce", cost: 300 });
+    assert.equal(r.status, 403);
+  });
+
+  it("un non-membre ne peut pas saisir", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce" });
+    const r = await h.call("POST", ...mv(shop_id, { request_id: "r1", type: "in", author_phone: STRANGER, items: [{ product: "savon", qty: 1 }] }));
+    assert.equal(r.status, 403);
+    assert.equal(r.body.error.code, "not_member");
+  });
+});
+
+describe("annulation par mouvement inverse", () => {
+  async function setup() {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500, cost: 300 });
+    const first = await h.call("POST", ...mv(shop_id, { request_id: "in1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 10 }] }));
+    const sale = await h.call("POST", ...mv(shop_id, { request_id: "out1", type: "out", author_phone: SELLER, items: [{ product: "savon", qty: 4 }] }));
+    return { h, shop_id, inId: first.body.movement_ids[0] as string, saleId: sale.body.movement_ids[0] as string };
+  }
+  const cancel = (h: Awaited<ReturnType<typeof setup>>["h"], shop: string, id: string, rid: string, who: string) =>
+    h.call("POST", `/v1/shops/${shop}/movements/${id}/cancel`, { request_id: rid, author_phone: who });
+
+  it("le vendeur annule sa saisie dans les 10 minutes : le stock revient", async () => {
+    const { h, shop_id, saleId } = await setup();
+    h.clock.advanceMinutes(9);
+    const r = await cancel(h, shop_id, saleId, "c1", SELLER);
+    assert.equal(r.status, 201);
+    assert.equal(r.body.cancelled_id, saleId);
+    assert.equal(r.body.stock[0].qty, 10);
+    const rows = h.d1.db.prepare("SELECT COUNT(*) AS c FROM movements").get() as { c: number };
+    assert.equal(rows.c, 3, "le journal est append-only : l'original reste, un inverse s'ajoute");
+  });
+
+  it("le vendeur ne peut plus annuler après 10 minutes ; le gérant le peut", async () => {
+    const { h, shop_id, saleId } = await setup();
+    h.clock.advanceMinutes(11);
+    const late = await cancel(h, shop_id, saleId, "c1", SELLER);
+    assert.equal(late.status, 403);
+    assert.equal(late.body.error.code, "cancel_window_expired");
+    const ok = await cancel(h, shop_id, saleId, "c2", MANAGER);
+    assert.equal(ok.status, 201);
+  });
+
+  it("le vendeur n'annule pas la saisie d'un autre", async () => {
+    const { h, shop_id, inId } = await setup();
+    const r = await cancel(h, shop_id, inId, "c1", SELLER);
+    assert.equal(r.status, 403);
+  });
+
+  it("double annulation : 409 already_cancelled ; annuler une annulation : 409 not_cancellable", async () => {
+    const { h, shop_id, saleId } = await setup();
+    const first = await cancel(h, shop_id, saleId, "c1", OWNER);
+    const dup = await cancel(h, shop_id, saleId, "c2", OWNER);
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.error.code, "already_cancelled");
+    const nested = await cancel(h, shop_id, first.body.movement_id, "c3", OWNER);
+    assert.equal(nested.status, 409);
+    assert.equal(nested.body.error.code, "not_cancellable");
+  });
+
+  it("rejouer la même annulation : 200 et zéro écriture", async () => {
+    const { h, shop_id, saleId } = await setup();
+    await cancel(h, shop_id, saleId, "c1", OWNER);
+    const writes = h.d1.writes;
+    const again = await cancel(h, shop_id, saleId, "c1", OWNER);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.duplicate, true);
+    assert.equal(h.d1.writes, writes);
+  });
+
+  it("mouvement d'une autre boutique : 404", async () => {
+    const { h, saleId } = await setup();
+    const other = await h.call("POST", "/v1/accounts", { request_id: "other", owner_phone: STRANGER, shop_name: "Autre" });
+    const r = await cancel(h, other.body.shop_id, saleId, "c1", STRANGER);
+    assert.equal(r.status, 404);
+  });
+});
+
+describe("abonnement (entitlement)", () => {
+  for (const state of ["read_only", "dormant"] as const) {
+    it(`${state} : toute écriture est refusée (403 read_only), les lectures restent permises`, async () => {
+      const h = makeHarness();
+      const { shop_id } = await seedShop(h);
+      await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500 });
+      h.entitlement.state = state;
+      const writes = [
+        h.call("POST", ...mv(shop_id, { request_id: "w1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }] })),
+        h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "w2", amount: 1000, label: "loyer", author_phone: OWNER }),
+        h.call("POST", `/v1/shops/${shop_id}/debts`, { request_id: "w3", who: "Paul", amount: 500, direction: "owed_to_us" }),
+        h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "w4", name: "Riz", unit: "kg" }),
+      ];
+      const before = h.d1.writes;
+      for (const r of await Promise.all(writes)) {
+        assert.equal(r.status, 403);
+        assert.equal(r.body.error.code, "read_only");
+      }
+      assert.equal(h.d1.writes, before);
+      assert.equal((await h.call("GET", `/v1/shops/${shop_id}/stock`)).status, 200);
+      assert.equal((await h.call("GET", `/v1/shops/${shop_id}/summary?period=day`)).status, 200);
+    });
+  }
+
+  it("service d'abonnement injoignable : mode ouvert laisse passer, mode fermé répond 503", async () => {
+    const open = makeHarness();
+    const s1 = await seedShop(open);
+    await addProduct(open, s1.shop_id, { name: "Savon", unit: "pièce" });
+    open.entitlement.unreachable = true;
+    const ok = await open.call("POST", ...mv(s1.shop_id, { request_id: "o1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }] }));
+    assert.equal(ok.status, 201);
+
+    const closed = makeHarness({ entitlementFailMode: "closed" });
+    const s2 = await seedShop(closed);
+    await addProduct(closed, s2.shop_id, { name: "Savon", unit: "pièce" });
+    closed.entitlement.unreachable = true;
+    const ko = await closed.call("POST", ...mv(s2.shop_id, { request_id: "o1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }] }));
+    assert.equal(ko.status, 503);
+    assert.equal(ko.body.error.code, "entitlement_unavailable");
+  });
+});
+
+describe("dépenses et dettes", () => {
+  it("dépense : catégorie déduite, réservée au patron et au gérant", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const ok = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "e1", amount: 25000, label: "Loyer de décembre", author_phone: MANAGER });
+    assert.equal(ok.status, 201);
+    assert.equal(ok.body.category, "loyer");
+    const ko = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "e2", amount: 500, label: "transport", author_phone: SELLER });
+    assert.equal(ko.status, 403);
+    const bad = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "e3", amount: 12.5, label: "x", author_phone: OWNER });
+    assert.equal(bad.status, 400, "montant XAF entier");
+  });
+
+  it("dettes : solde par personne et sens, remboursement", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await h.call("POST", `/v1/shops/${shop_id}/debts`, { request_id: "d1", who: "Paul", amount: 5000, direction: "owed_to_us" });
+    const part = await h.call("POST", `/v1/shops/${shop_id}/debts`, { request_id: "d2", who: "paul", amount: 2000, direction: "owed_to_us", kind: "repayment" });
+    assert.equal(part.body.balance, 3000);
+    const list = await h.call("GET", `/v1/shops/${shop_id}/debts`);
+    assert.equal(list.body.debts.length, 1);
+    assert.equal(list.body.debts[0].balance, 3000);
+  });
+});
+
+describe("alertes de rupture", () => {
+  async function stocked() {
+    const h = makeHarness();
+    const { shop_id, account_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500, cost: 300, threshold: 5 });
+    await h.call("POST", ...mv(shop_id, { request_id: "in", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 20 }] }));
+    return { h, shop_id, account_id };
+  }
+  const sell = (h: Awaited<ReturnType<typeof stocked>>["h"], shop: string, rid: string, qty: number) =>
+    h.call("POST", ...mv(shop, { request_id: rid, type: "out", author_phone: SELLER, items: [{ product: "savon", qty }] }));
+
+  it("une alerte au passage sous le seuil, envoyée au patron et au gérant, pas au vendeur", async () => {
+    const { h, account_id } = await stocked();
+    assert.equal(h.notify.sent.length, 0);
+    const shop = (await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`)).body.shop_id as string;
+    await sell(h, shop, "s1", 16); // 20 -> 4
+    assert.equal(h.notify.sent.length, 2);
+    assert.deepEqual(h.notify.sent.map((m) => m.to).sort(), [OWNER, MANAGER].sort());
+    assert.ok(h.notify.sent.every((m) => m.tenant_id === account_id));
+    assert.ok(h.notify.sent.every((m) => m.template?.name === "stock_alert"));
+    assert.ok(h.notify.sent.every((m) => /^alert:prd_\d+:2026-12-09(:[0-9a-f]{8})?$/.test(m.idempotency_key)));
+  });
+
+  it("une seule alerte par produit et par jour, même après un nouveau franchissement", async () => {
+    const { h } = await stocked();
+    const shop = (await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`)).body.shop_id as string;
+    await sell(h, shop, "s1", 16); // franchit
+    const n = h.notify.sent.length;
+    await h.call("POST", ...mv(shop, { request_id: "in2", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 20 }] }));
+    await sell(h, shop, "s2", 20); // franchit de nouveau le même jour
+    assert.equal(h.notify.sent.length, n, "pas de seconde alerte le même jour");
+  });
+
+  it("l'alerte revient le lendemain", async () => {
+    const { h } = await stocked();
+    const shop = (await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`)).body.shop_id as string;
+    await sell(h, shop, "s1", 16);
+    const n = h.notify.sent.length;
+    h.clock.set("2026-12-10T10:00:00Z");
+    await h.call("POST", ...mv(shop, { request_id: "in2", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 20 }] }));
+    await sell(h, shop, "s2", 20);
+    assert.equal(h.notify.sent.length, n * 2);
+  });
+
+  it("aucune alerte entre 21h30 et 7h (heure de Douala)", async () => {
+    const { h } = await stocked();
+    const shop = (await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`)).body.shop_id as string;
+    h.clock.set("2026-12-09T21:00:00Z"); // 22h00 à Douala (UTC+1)
+    const r = await sell(h, shop, "s1", 16);
+    assert.equal(r.status, 201);
+    assert.equal(r.body.stock[0].below_threshold, true, "la réponse signale quand même la rupture");
+    assert.equal(h.notify.sent.length, 0);
+  });
+
+  it("Notify en panne : la saisie réussit et l'alerte pourra être renvoyée", async () => {
+    const { h } = await stocked();
+    const shop = (await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`)).body.shop_id as string;
+    h.notify.failWith = new Error("notify down");
+    const r = await sell(h, shop, "s1", 16);
+    assert.equal(r.status, 201);
+    h.notify.failWith = null;
+    await h.call("POST", ...mv(shop, { request_id: "in2", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 20 }] }));
+    await sell(h, shop, "s2", 20);
+    assert.ok(h.notify.sent.length > 0, "le jeton d'alerte a été libéré après l'échec");
+  });
+
+  it("pas d'alerte sans franchissement (déjà sous le seuil)", async () => {
+    const { h } = await stocked();
+    const shop = (await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`)).body.shop_id as string;
+    await sell(h, shop, "s1", 16);
+    h.notify.sent.length = 0;
+    h.clock.set("2026-12-10T10:00:00Z");
+    await sell(h, shop, "s2", 1); // 4 -> 3, déjà sous le seuil
+    assert.equal(h.notify.sent.length, 0);
+  });
+});
+
+describe("bilans", () => {
+  async function activeDay() {
+    const h = makeHarness();
+    const { shop_id, account_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500, cost: 300 });
+    await h.call("POST", ...mv(shop_id, { request_id: "in", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 50 }] }));
+    await h.call("POST", ...mv(shop_id, { request_id: "out", type: "out", author_phone: SELLER, items: [{ product: "savon", qty: 10 }] }));
+    await h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "e", amount: 1000, label: "transport", author_phone: OWNER });
+    return { h, shop_id, account_id };
+  }
+
+  it("le vendeur ne voit pas les marges ; le patron si", async () => {
+    const { h, shop_id } = await activeDay();
+    const seller = await h.call("GET", `/v1/shops/${shop_id}/summary?period=day&date=2026-12-09`, undefined, { actor: SELLER });
+    const anon = await h.call("GET", `/v1/shops/${shop_id}/summary?period=day&date=2026-12-09`);
+    const owner = await h.call("GET", `/v1/shops/${shop_id}/summary?period=day&date=2026-12-09`, undefined, { actor: OWNER });
+    assert.equal(seller.body.view, "seller");
+    assert.equal(anon.body.view, "seller", "sans acteur : vue la plus restreinte");
+    assert.equal(owner.body.view, "full");
+    assert.match(owner.body.text, /Bénéfice/);
+    assert.match(owner.body.text, /5 000 XAF/);
+    assert.doesNotMatch(seller.body.text, /Bénéfice|Achats|Dépenses|Marge/);
+    assert.equal("profit" in seller.body.figures, false);
+    assert.equal("expenses" in seller.body.figures, false);
+  });
+
+  it("période invalide : 400", async () => {
+    const { h, shop_id } = await activeDay();
+    const r = await h.call("GET", `/v1/shops/${shop_id}/summary?period=year`);
+    assert.equal(r.status, 400);
+  });
+
+  it("jobs/summary : envoie le bilan au patron et au gérant avec la clé du contrat", async () => {
+    const { h, shop_id, account_id } = await activeDay();
+    const r = await h.call("POST", "/v1/jobs/summary", { request_id: "job1", account_id, shop_id, period: "day", date: "2026-12-09" }, { token: TOKEN_NOTIFY });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.sent, true);
+    assert.equal(h.notify.sent.length, 2);
+    for (const m of h.notify.sent) {
+      assert.ok(m.idempotency_key.startsWith(`summary:${shop_id}:day:2026-12-09`));
+      assert.equal(m.tenant_id, account_id);
+      assert.equal(m.template?.name, "daily_summary");
+      assert.match(m.text, /Bénéfice/);
+    }
+    assert.notEqual(h.notify.sent[0]!.idempotency_key, h.notify.sent[1]!.idempotency_key);
+  });
+
+  it("jobs/summary rappelé : zéro écriture côté commerce, mêmes clés (Notify dédoublonne)", async () => {
+    const { h, shop_id, account_id } = await activeDay();
+    const job = { request_id: "job1", account_id, shop_id, period: "day", date: "2026-12-09" };
+    await h.call("POST", "/v1/jobs/summary", job, { token: TOKEN_NOTIFY });
+    const keys = h.notify.sent.map((m) => m.idempotency_key);
+    const writes = h.d1.writes;
+    await h.call("POST", "/v1/jobs/summary", job, { token: TOKEN_NOTIFY });
+    assert.equal(h.d1.writes, writes);
+    assert.deepEqual(h.notify.sent.slice(keys.length).map((m) => m.idempotency_key), keys);
+  });
+
+  it("jobs/summary : pas d'activité => rien n'est envoyé", async () => {
+    const h = makeHarness();
+    const { shop_id, account_id } = await seedShop(h);
+    const r = await h.call("POST", "/v1/jobs/summary", { request_id: "j", account_id, shop_id, period: "day", date: "2026-12-09" }, { token: TOKEN_NOTIFY });
+    assert.equal(r.status, 200);
+    assert.deepEqual({ sent: r.body.sent, reason: r.body.reason }, { sent: false, reason: "no_activity" });
+    assert.equal(h.notify.sent.length, 0);
+  });
+
+  it("jobs/summary : compte dormant => rien ; boutique d'un autre compte => 403", async () => {
+    const { h, shop_id, account_id } = await activeDay();
+    const wrong = await h.call("POST", "/v1/jobs/summary", { request_id: "j", account_id: "acc_other", shop_id, period: "day", date: "2026-12-09" }, { token: TOKEN_NOTIFY });
+    assert.equal(wrong.status, 403);
+    h.entitlement.state = "dormant";
+    const r = await h.call("POST", "/v1/jobs/summary", { request_id: "j2", account_id, shop_id, period: "day", date: "2026-12-09" }, { token: TOKEN_NOTIFY });
+    assert.equal(r.body.reason, "dormant");
+    assert.equal(h.notify.sent.length, 0);
+  });
+
+  it("jobs/summary : Notify en panne => 502 pour que Notify réessaie", async () => {
+    const { h, shop_id, account_id } = await activeDay();
+    h.notify.failWith = new Error("down");
+    const r = await h.call("POST", "/v1/jobs/summary", { request_id: "j", account_id, shop_id, period: "day", date: "2026-12-09" }, { token: TOKEN_NOTIFY });
+    assert.equal(r.status, 502);
+    assert.equal(r.body.error.code, "notify_failed");
+    assert.ok(!JSON.stringify(r.body).includes(OWNER), "numéros jamais renvoyés en clair");
+  });
+
+  it("graphique joint seulement si features.charts ; échec du graphique => bilan envoyé sans image", async () => {
+    const { h, shop_id, account_id } = await activeDay();
+    const job = (id: string) => ({ request_id: id, account_id, shop_id, period: "day", date: "2026-12-09" });
+    await h.call("POST", "/v1/jobs/summary", job("a"), { token: TOKEN_NOTIFY });
+    assert.equal(h.charts.specs.length, 0);
+    assert.ok(h.notify.sent.every((m) => !m.media));
+
+    h.entitlement.charts = true;
+    h.notify.sent.length = 0;
+    await h.call("POST", "/v1/jobs/summary", job("b"), { token: TOKEN_NOTIFY });
+    assert.equal(h.charts.specs.length, 1);
+    assert.ok(h.notify.sent.every((m) => m.media?.url.startsWith("https://charts.example/")));
+
+    h.charts.fail = true;
+    h.notify.sent.length = 0;
+    const r = await h.call("POST", "/v1/jobs/summary", job("c"), { token: TOKEN_NOTIFY });
+    assert.equal(r.status, 200);
+    assert.equal(h.notify.sent.length, 2);
+    assert.ok(h.notify.sent.every((m) => !m.media));
+  });
+
+  it("schedule : heure du bilan et destinataires (patron et gérant)", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const r = await h.call("GET", `/v1/shops/${shop_id}/schedule`, undefined, { token: TOKEN_NOTIFY });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.summary_time, "20:00");
+    assert.deepEqual([...r.body.recipients].sort(), [OWNER, MANAGER].sort());
+
+    const upd = await h.call("POST", `/v1/shops/${shop_id}/settings`, { request_id: "st", author_phone: OWNER, summary_time: "19:30" });
+    assert.equal(upd.status, 200);
+    assert.equal((await h.call("GET", `/v1/shops/${shop_id}/schedule`, undefined, { token: TOKEN_NOTIFY })).body.summary_time, "19:30");
+    const ko = await h.call("POST", `/v1/shops/${shop_id}/settings`, { request_id: "st2", author_phone: SELLER, summary_time: "18:00" });
+    assert.equal(ko.status, 403);
+  });
+});
+
+describe("HTTP : authentification et format d'erreur", () => {
+  it("sans jeton : 401 ; jeton inconnu : 401 ; format d'erreur du contrat", async () => {
+    const h = makeHarness();
+    const none = await h.call("GET", "/v1/shops/x/stock", undefined, { token: null });
+    assert.equal(none.status, 401);
+    assert.deepEqual(Object.keys(none.body), ["error"]);
+    assert.equal(typeof none.body.error.code, "string");
+    assert.equal(typeof none.body.error.message, "string");
+    const bad = await h.call("GET", "/v1/shops/x/stock", undefined, { token: "nope" });
+    assert.equal(bad.status, 401);
+  });
+
+  it("cloisonnement : Notify n'accède pas aux routes de saisie, Eli n'accède pas aux jobs", async () => {
+    const h = makeHarness();
+    const { shop_id, account_id } = await seedShop(h);
+    const a = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "x", amount: 1, label: "x", author_phone: OWNER }, { token: TOKEN_NOTIFY });
+    assert.equal(a.status, 403);
+    const b = await h.call("POST", "/v1/jobs/summary", { request_id: "j", account_id, shop_id, period: "day", date: "2026-12-09" }, { token: TOKEN_ELI });
+    assert.equal(b.status, 403);
+  });
+
+  it("jeton non configuré : personne ne peut s'authentifier avec une valeur vide", async () => {
+    const h = makeHarness();
+    const r = await h.call("GET", "/v1/shops/x/stock", undefined, { token: "" });
+    assert.equal(r.status, 401);
+  });
+
+  it("boutique inconnue : 404 ; JSON invalide : 400 ; route inconnue : 404", async () => {
+    const h = makeHarness();
+    assert.equal((await h.call("GET", "/v1/shops/shop_nope/stock")).status, 404);
+    const res = await fetchRaw(h, "POST", "/v1/accounts", "{pas du json");
+    assert.equal(res.status, 400);
+    assert.equal((await h.call("GET", "/v1/inconnu")).status, 404);
+  });
+
+  it("aucun numéro complet ni jeton dans les journaux", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce", threshold: 5 });
+    await h.call("POST", ...mv(shop_id, { request_id: "in", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 20 }] }));
+    await h.call("POST", ...mv(shop_id, { request_id: "out", type: "out", author_phone: SELLER, items: [{ product: "savon", qty: 19 }] }));
+    const all = h.logs.join("\n");
+    for (const phone of [OWNER, MANAGER, SELLER]) assert.ok(!all.includes(phone), `numéro ${phone} trouvé dans les logs`);
+    assert.ok(!all.includes(TOKEN_ELI));
+  });
+});
+
+async function fetchRaw(h: ReturnType<typeof makeHarness>, method: string, path: string, rawBody: string) {
+  // Same router, raw body (invalid JSON).
+  const { createRouter } = await import("../../src/http/router.ts");
+  const handle = createRouter({
+    service: h.service,
+    tokens: { eli: TOKEN_ELI, notify: TOKEN_NOTIFY },
+    defaultCountryCode: "237",
+    log: { info() {}, warn() {}, error() {} },
+    newRequestId: () => "req_raw",
+  });
+  return handle(new Request(`https://commerce.test${path}`, { method, headers: { authorization: `Bearer ${TOKEN_ELI}` }, body: rawBody }));
+}
