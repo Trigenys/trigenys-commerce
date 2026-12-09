@@ -1,0 +1,8 @@
+{
+  "repository": "Trigenys/trigenys-commerce",
+  "runtime": "typescript-wrangler",
+  "environment": "production",
+  "workerName": "trigenys-commerce-api",
+  "rootDirectory": "/",
+  "d1": { "recipe": "migrations" }
+}

@@ -42,7 +42,7 @@ Erreurs : `{"error":{"code","message","details?"}}`. Un rejeu d'une requête dé
 
 ## Variables et secrets à créer
 
-Variables (déjà dans `wrangler.jsonc`, à ajuster) :
+Variables (dans `wrangler.jsonc` en local, `wrangler.production.jsonc` en production) :
 
 | Nom | Défaut | Rôle |
 |---|---|---|
@@ -76,15 +76,19 @@ Les tests d'intégration appliquent les vrais fichiers `migrations/*.sql` sur un
 
 ## Procédure de déploiement (à ne lancer qu'avec l'accord explicite du responsable)
 
-Rien n'a été déployé ni créé côté Cloudflare par ce dépôt.
+Le provisionnement passe par AppFactory (recette `typescript-wrangler` + porte `d1`), comme `trigenys-storage` : aucun identifiant Cloudflare dans ce dépôt, aucun `wrangler d1 create` manuel.
 
-1. Créer la base : `npx wrangler d1 create trigenys-commerce-db`, puis reporter le `database_id` dans `wrangler.jsonc` (remplacer `REPLACE_AFTER_WRANGLER_D1_CREATE`).
-2. Renseigner `NOTIFY_URL`, `ENTITLEMENT_URL` (et `CHARTS_URL` si besoin) dans `wrangler.jsonc`.
-3. Appliquer le schéma : `npm run d1:migrate:remote`.
-4. Créer les secrets, un par un, avec des valeurs générées au hasard (≥ 32 octets) : `npx wrangler secret put TOKEN_ELI`, puis `TOKEN_NOTIFY`, `NOTIFY_TOKEN`, `ENTITLEMENT_TOKEN`, et `CHARTS_TOKEN` si besoin. Communiquer `TOKEN_ELI` à Eli et `TOKEN_NOTIFY` à Notify par le canal de secrets habituel.
-5. Déployer : `npx wrangler deploy`.
-6. Vérifier : `GET /health` (200), puis un appel authentifié `GET /v1/members/{numéro}`.
-7. Retour arrière : `npx wrangler rollback`. Les migrations sont additives ; ne jamais supprimer la base.
+- `.appfactory/worker.json` : demande (Worker `trigenys-commerce-api`, racine `/`, `d1.recipe = migrations`).
+- `.github/workflows/appfactory-infrastructure.yml` : appelle `POST /infrastructure/worker` avec l'identité OIDC GitHub (sur `main`, quand `worker.json` ou le workflow changent, ou à la demande).
+- `wrangler.production.jsonc` : config de production. Garder le placeholder `database_id` : AppFactory crée ou retrouve la base `trigenys-commerce-db`, injecte son UUID dans une copie temporaire, applique les migrations (`d1 migrations apply --remote`) puis déploie. `wrangler.jsonc` reste la config de développement local.
+
+Étapes :
+1. Fusionner la PR sur `main` (accord explicite requis) : le workflow provisionne la base, applique `migrations/` puis déploie. Seul `NOTIFY_URL` est renseigné en production ; `ENTITLEMENT_URL` et `CHARTS_URL` restent vides tant que ces services ne sont pas déployés.
+2. Créer les secrets, un par un, avec des valeurs générées au hasard (≥ 32 octets) : `npx wrangler secret put TOKEN_ELI`, puis `TOKEN_NOTIFY`, `NOTIFY_TOKEN`, et `ENTITLEMENT_TOKEN` / `CHARTS_TOKEN` seulement une fois ces services en place. Communiquer `TOKEN_ELI` à Eli et `TOKEN_NOTIFY` à Notify par le canal de secrets habituel. `--keep-vars` ne touche pas aux secrets déjà posés.
+3. Vérifier : `GET /health` (200), puis un appel authentifié `GET /v1/members/{numéro}`.
+4. Retour arrière : `npx wrangler rollback`. Les migrations sont additives ; ne jamais supprimer la base.
+
+Prérequis côté AppFactory (hors de ce dépôt) : jetons de build « AppFactory D1 Builds » enregistrés avec D1 Edit et Workers Scripts Edit. Le premier déploiement réel qualifie la recette chez Cloudflare.
 
 ## Écarts avec le contrat
 
