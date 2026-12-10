@@ -148,7 +148,7 @@ describe("composition du bilan", () => {
     }
     const alert = composeStockAlert({ product_id: "p1", name: "Savon", qty: 3, unit: "pièce", threshold: 5, below_threshold: true });
     assert.ok(countEmojis(alert) <= 1);
-    assert.match(alert, /Il en reste 3 pièce \(seuil : 5 pièce\)/);
+    assert.match(alert, /Il en reste 3 pièces \(seuil : 5 pièces\)/);
   });
 });
 
@@ -213,7 +213,7 @@ describe("coût d'achat inconnu et stock négatif", () => {
     const f = buildFigures({ ...base, movements: [mv({ qty: -2 })], stock: new Map([["p1", -4]]) });
     assert.deepEqual(f.negative_stock.map((p) => p.qty), [-4]);
     for (const view of ["full", "seller"] as const) {
-      assert.match(composeSummary("day", "2026-12-09", f, view), /Stock négatif à vérifier : Savon \(-4 pièce\)/);
+      assert.match(composeSummary("day", "2026-12-09", f, view), /Stock négatif à vérifier : Savon \(-4 pièces\)/);
     }
     const ok = buildFigures({ ...base, movements: [mv({ qty: -2 })], stock: new Map([["p1", 0]]) });
     assert.equal(ok.negative_stock.length, 0);
