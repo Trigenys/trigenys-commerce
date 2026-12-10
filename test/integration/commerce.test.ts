@@ -290,6 +290,20 @@ describe("abonnement (entitlement)", () => {
     });
   }
 
+  it("compte sans abonnement : l'essai est créé au premier accès, puis ses limites s'appliquent", async () => {
+    const h = makeHarness();
+    const s = await seedShop(h);
+    await addProduct(h, s.shop_id, { name: "Savon", unit: "pièce" });
+    h.entitlement.trials = [];
+    h.entitlement.missing = true;
+    h.entitlement.state = "read_only";
+    const r = await h.call("POST", ...mv(s.shop_id, { request_id: "m1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }] }));
+    assert.equal(h.entitlement.trials.length, 1);
+    assert.equal(h.entitlement.trials[0]!.requestId, `trial:${s.account_id}`);
+    assert.equal(r.status, 403);
+    assert.equal(r.body.error.code, "read_only");
+  });
+
   it("service d'abonnement injoignable : mode ouvert laisse passer, mode fermé répond 503", async () => {
     const open = makeHarness();
     const s1 = await seedShop(open);

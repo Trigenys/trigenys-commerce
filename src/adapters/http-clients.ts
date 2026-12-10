@@ -90,8 +90,14 @@ export class HttpEntitlementClient implements EntitlementClient {
     this.http = new Http("entitlement", o);
   }
 
-  async get(accountId: string): Promise<Entitlement> {
-    const raw = (await this.http.call("GET", `/v1/entitlements/${encodeURIComponent(accountId)}`, `ent-get:${accountId}`)) as Record<string, unknown> | null;
+  async get(accountId: string): Promise<Entitlement | null> {
+    let raw: Record<string, unknown> | null;
+    try {
+      raw = (await this.http.call("GET", `/v1/entitlements/${encodeURIComponent(accountId)}`, `ent-get:${accountId}`)) as Record<string, unknown> | null;
+    } catch (e) {
+      if (e instanceof UpstreamError && e.status === 404) return null;
+      throw e;
+    }
     const features = (raw?.["features"] ?? {}) as Record<string, unknown>;
     const state = String(raw?.["state"]);
     if (!STATES.has(state)) throw new UpstreamError("entitlement", "GET /v1/entitlements/:account_id", 502);

@@ -29,16 +29,20 @@ export class FakeEntitlement implements EntitlementClient {
   membersMax = 5;
   shopsMax = 2;
   unreachable = false;
+  /** true: the account has no subscription yet (Entitlement answers 404) until a trial is created. */
+  missing = false;
   trials: Array<{ requestId: string; accountId: string }> = [];
 
-  async get(): Promise<Entitlement> {
+  async get(): Promise<Entitlement | null> {
     if (this.unreachable) throw new Error("réseau");
+    if (this.missing) return null;
     return { plan: "pro", state: this.state, ends_at: null, features: { charts: this.charts, members_max: this.membersMax, shops_max: this.shopsMax } };
   }
 
   async createTrial(requestId: string, accountId: string): Promise<void> {
     if (this.unreachable) throw new Error("réseau");
     this.trials.push({ requestId, accountId });
+    this.missing = false;
   }
 }
 

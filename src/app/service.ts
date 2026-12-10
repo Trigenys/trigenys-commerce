@@ -117,7 +117,14 @@ export class CommerceService {
   private async entitlementOf(accountId: string): Promise<Entitlement | null> {
     if (!this.d.config.entitlementEnabled) return null;
     try {
-      return await this.d.entitlement.get(accountId);
+      const ent = await this.d.entitlement.get(accountId);
+      if (ent) return ent;
+      // No subscription (e.g. account opened before the wiring, or trial creation failed): start the
+      // trial now so open mode never means free access forever. Entitlement keeps an existing one as is.
+      await this.d.entitlement.createTrial(`trial:${accountId}`, accountId);
+      const created = await this.d.entitlement.get(accountId);
+      if (!created) throw new Error("abonnement absent après création de l'essai");
+      return created;
     } catch (e) {
       this.d.log.warn("entitlement_unavailable", { account_id: accountId, error: errMsg(e) });
       if (this.d.config.entitlementFailMode === "closed") {

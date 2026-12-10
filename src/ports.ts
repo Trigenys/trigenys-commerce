@@ -77,7 +77,8 @@ export interface NotifyClient {
 }
 
 export interface EntitlementClient {
-  get(accountId: string): Promise<Entitlement>;
+  /** null: the account has no subscription yet (404), as opposed to the service being unavailable (throws). */
+  get(accountId: string): Promise<Entitlement | null>;
   createTrial(requestId: string, accountId: string): Promise<void>;
 }
 
