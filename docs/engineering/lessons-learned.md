@@ -17,3 +17,12 @@ Failure memory for this service (RAIDER). Add an entry for any significant failu
 - **Resolution**: the idempotency row is the first statement of the atomic batch; a unique violation on it is read back and replayed. A unique partial index on `movements.cancels_id` makes double cancellation impossible even under concurrency.
 - **Prevention**: integration tests for replay with zero writes, hash mismatch (409), double cancellation and cancel-of-cancel.
 - **Lesson**: put the invariant in the schema, use the application check only for a friendly error.
+
+## 2026-12-10 — Cloudflare 1042: Worker-to-Worker fetch on workers.dev answered 404
+
+- **Context**: in production, the qualification account `qa-` was created with `trial_created:false` and no Pro trial existed in Entitlement. Open mode let writes through without any subscription.
+- **Root cause**: commerce calls Entitlement, Notify and Charts on their `*.workers.dev` URLs, on the same Cloudflare account. Without the `global_fetch_strictly_public` compatibility flag, Cloudflare does not route these subrequests to the target Worker (error 1042, seen by the caller as 404). Commerce read the 404 as "no subscription", then the trial `POST` failed with 404 too, and the error was swallowed as an outage.
+- **Classification**: configuration defect, **repeated** (trigenys-charts hit the same 404 calling storage and added the flag earlier). Not detected by tests: fakes replace the HTTP clients.
+- **Resolution** (#9): flag enabled in `wrangler.jsonc` and `wrangler.production.jsonc`; any 4xx from Entitlement other than 429 now refuses with 503 even in open mode, in both `createAccount` and `entitlementOf` (one shared classification). Only network errors, 429 and 5xx keep the open-mode fallback.
+- **Prevention**: non-regression tests for 401/403 (refused, nothing written) and 429/5xx (fallback); production qualification checks the trial row in Entitlement, not only the commerce response. Platform-level guard requested from AppFactory (Worker blueprint and checks).
+- **Lesson**: a Worker that calls another Worker of the same account needs a service binding or `global_fetch_strictly_public`. An authorization or routing error is never an outage: it must close access, never open it.
