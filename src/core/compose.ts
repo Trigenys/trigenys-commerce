@@ -1,6 +1,6 @@
 import type { Period } from "./dates.ts";
 import { periodLabel } from "./dates.ts";
-import { formatQty, formatSigned, formatXaf } from "./money.ts";
+import { formatQty, formatQtyUnit, formatSigned, formatXaf } from "./money.ts";
 import type { SummaryFigures } from "./summary.ts";
 import type { StockLine } from "./types.ts";
 
@@ -52,12 +52,12 @@ export function composeSummary(period: Period, date: string, f: SummaryFigures, 
     }
   }
   if (f.top_products.length) {
-    const top = f.top_products.map((p) => `${p.name} (${formatQty(p.qty)} ${p.unit})`).join(", ");
+    const top = f.top_products.map((p) => `${p.name} (${formatQtyUnit(p.qty, p.unit)})`).join(", ");
     lines.push(`Les plus vendus : ${top}`);
   }
   if (f.restock.length) lines.push(`⚠️ À racheter : ${f.restock.map((p) => p.name).join(", ")}`);
   if (f.negative_stock.length) {
-    lines.push(`Stock négatif à vérifier : ${f.negative_stock.map((p) => `${p.name} (${formatQty(p.qty)} ${p.unit})`).join(", ")}`);
+    lines.push(`Stock négatif à vérifier : ${f.negative_stock.map((p) => `${p.name} (${formatQtyUnit(p.qty, p.unit)})`).join(", ")}`);
   }
   const cmp = comparisonLine(period, f.sales, f.previous);
   if (cmp) lines.push(cmp);
@@ -72,8 +72,8 @@ export function composeSummary(period: Period, date: string, f: SummaryFigures, 
 }
 
 export function composeStockAlert(line: StockLine): string {
-  const left = `${formatQty(line.qty)} ${line.unit}`;
-  const threshold = line.threshold === null ? "" : ` (seuil : ${formatQty(line.threshold)} ${line.unit})`;
+  const left = formatQtyUnit(line.qty, line.unit);
+  const threshold = line.threshold === null ? "" : ` (seuil : ${formatQtyUnit(line.threshold, line.unit)})`;
   return `⚠️ Stock bas : ${line.name}\nIl en reste ${left}${threshold}. Pensez à en racheter.`;
 }
 

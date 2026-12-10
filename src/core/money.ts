@@ -17,6 +17,15 @@ export function formatQty(qty: number): string {
   return String(r).replace(".", ",");
 }
 
+/**
+ * "4 pièces", "1,5 pièce", "3 sacs de 50kg", "2 kg". French plural from 2; only the first word of the unit,
+ * and only a word (3+ letters, no final s/x/z), so abbreviations such as kg, g, ml stay as they are.
+ */
+export function formatQtyUnit(qty: number, unit: string): string {
+  const plural = Math.abs(qty) >= 2 ? unit.replace(/^(\p{L}{3,})(?=\s|$)/u, (w) => (/[sxz]$/i.test(w) ? w : `${w}s`)) : unit;
+  return `${formatQty(qty)} ${plural}`;
+}
+
 export function lineTotal(qty: number, unitPrice: number): number {
   return Math.round(qty * unitPrice);
 }
