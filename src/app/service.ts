@@ -624,8 +624,8 @@ export class CommerceService {
     if (to.length === 0) return { status: 200, body: { sent: false, reason: "no_recipients" } };
 
     const text = composeSummary(period, date, figures, "full");
-    const media = ent?.features.charts && this.d.charts ? await this.chartFor(shop, period, date, figures) : null;
     const baseKey = `summary:${shopId}:${period}:${date}`;
+    const media = ent?.features.charts && this.d.charts ? await this.chartFor(shop, period, date, figures, baseKey) : null;
     const failures: string[] = [];
     for (const phone of to) {
       try {
@@ -646,15 +646,17 @@ export class CommerceService {
     return { status: 200, body: { sent: true, recipients: to.length, chart: media !== null } };
   }
 
-  private async chartFor(shop: Shop, period: Period, date: string, f: SummaryFigures) {
+  private async chartFor(shop: Shop, period: Period, date: string, f: SummaryFigures, summaryKey: string) {
     try {
       const byDay = period !== "day";
-      const labels = byDay ? f.sales_by_day.map((d) => d.date.slice(5)) : f.top_products.map((p) => p.name);
+      // Charts limits: 40 chars per label, bar <= 12 labels, line <= 31.
+      const labels = byDay ? f.sales_by_day.map((d) => d.date.slice(5)) : f.top_products.map((p) => (p.name.length > 40 ? `${p.name.slice(0, 39)}…` : p.name));
       const values = byDay ? f.sales_by_day.map((d) => d.sales) : f.top_products.map((p) => p.sales);
       if (labels.length === 0) return null;
       const label = periodLabel(period, date);
-      const res = await this.d.charts!.render(`chart:${shop.id}:${period}:${date}`, {
-        kind: "bar",
+      // Same key as the summary: a replayed job gets the same image (charts is idempotent on request_id).
+      const res = await this.d.charts!.render(`${summaryKey}:chart`, {
+        kind: labels.length > 12 ? "line" : "bar",
         title: `Ventes — ${label}`,
         labels,
         series: [{ name: "Ventes", values }],
