@@ -23,6 +23,8 @@ export interface TopProduct {
 export interface SummaryFigures extends Totals {
   has_activity: boolean;
   top_products: TopProduct[];
+  /** Sale lines in the period, net of cancellations. */
+  sales_count: number;
   restock: Array<{ product_id: string; name: string; qty: number; unit: string }>;
   sales_by_day: Array<{ date: string; sales: number }>;
   missing_prices: number;
@@ -118,6 +120,7 @@ export function buildFigures(input: {
     ...totals,
     has_activity: input.movements.length > 0 || input.expenses.length > 0,
     top_products: topProducts(input.movements, input.products),
+    sales_count: Math.max(0, input.movements.reduce((n, m) => (m.type === "out" ? n + (m.qty < 0 ? 1 : -1) : n), 0)),
     restock: restockList(input.products, input.stock),
     sales_by_day: salesByDay(input.movements),
     missing_prices: missing,

@@ -64,6 +64,25 @@ export function composeStockAlert(line: StockLine): string {
   return `⚠️ Stock bas : ${line.name}\nIl en reste ${left}${threshold}. Pensez à en racheter.`;
 }
 
+/** Notify rejects empty values, tabs and line breaks in template params (max 250 chars). */
+const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim().slice(0, 250) || "—";
+
+/** Params of Notify's `daily_summary` template: shop, period, count, total, top_item. */
+export function summaryTemplateParams(shopName: string, period: Period, date: string, f: SummaryFigures): Record<string, string> {
+  return {
+    shop: oneLine(shopName),
+    period: oneLine(periodLabel(period, date)),
+    count: String(f.sales_count),
+    total: formatXaf(f.sales),
+    top_item: oneLine(f.top_products[0]?.name ?? "aucun"),
+  };
+}
+
+/** Params of Notify's `stock_alert` template: shop, product, quantity. */
+export function stockAlertTemplateParams(shopName: string, line: StockLine): Record<string, string> {
+  return { shop: oneLine(shopName), product: oneLine(line.name), quantity: formatQty(line.qty) };
+}
+
 /** Count emojis from the closed list; used by tests and as a runtime guard. */
 export function countEmojis(text: string): number {
   let n = 0;
