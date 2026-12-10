@@ -579,6 +579,7 @@ describe("bilans", () => {
     assert.equal(r.status, 200);
     assert.equal(h.notify.sent.length, 2);
     assert.ok(h.notify.sent.every((m) => !m.media));
+    assert.ok(h.logs.some((l) => l.includes('"e":"chart_failed"') && l.includes(shop_id)), "échec du graphique journalisé");
   });
 
   it("graphique rejoué après une nouvelle vente : nouvelle image, pas de conflit chez charts", async () => {
