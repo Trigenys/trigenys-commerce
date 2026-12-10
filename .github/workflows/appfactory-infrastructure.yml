@@ -31,7 +31,7 @@ jobs:
           jq -e '.repository == "Trigenys/trigenys-commerce"
             and .runtime == "typescript-wrangler"
             and .environment == "production"
-            and .workerName == "trigenys-commerce-prod"
+            and .workerName == "trigenys-commerce-api"
             and .rootDirectory == "/"
             and .d1.recipe == "migrations"' .appfactory/worker.json
       - name: Provision D1 + Worker through AppFactory
