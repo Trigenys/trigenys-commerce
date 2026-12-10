@@ -320,6 +320,24 @@ describe("abonnement (entitlement)", () => {
     assert.equal(ko.status, 503);
     assert.equal(ko.body.error.code, "entitlement_unavailable");
   });
+
+  it("refus d'authentification (401/403) : jamais d'accès, même en mode ouvert ; une 5xx reste une panne", async () => {
+    for (const status of [401, 403]) {
+      const h = makeHarness();
+      const s = await seedShop(h);
+      await addProduct(h, s.shop_id, { name: "Savon", unit: "pièce" });
+      h.entitlement.rejectWith = status;
+      const r = await h.call("POST", ...mv(s.shop_id, { request_id: "a1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }] }));
+      assert.equal(r.status, 503, `status ${status}`);
+      assert.equal(r.body.error.code, "entitlement_unavailable");
+    }
+    const h = makeHarness();
+    const s = await seedShop(h);
+    await addProduct(h, s.shop_id, { name: "Savon", unit: "pièce" });
+    h.entitlement.rejectWith = 503;
+    const r = await h.call("POST", ...mv(s.shop_id, { request_id: "a1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }] }));
+    assert.equal(r.status, 201);
+  });
 });
 
 describe("dépenses et dettes", () => {

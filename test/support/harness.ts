@@ -33,7 +33,11 @@ export class FakeEntitlement implements EntitlementClient {
   missing = false;
   trials: Array<{ requestId: string; accountId: string }> = [];
 
+  /** HTTP status Entitlement answers with (e.g. 401): thrown like the HTTP adapter does. */
+  rejectWith: number | null = null;
+
   async get(): Promise<Entitlement | null> {
+    if (this.rejectWith !== null) throw Object.assign(new Error(`entitlement -> ${this.rejectWith}`), { status: this.rejectWith });
     if (this.unreachable) throw new Error("réseau");
     if (this.missing) return null;
     return { plan: "pro", state: this.state, ends_at: null, features: { charts: this.charts, members_max: this.membersMax, shops_max: this.shopsMax } };

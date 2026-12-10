@@ -127,7 +127,10 @@ export class CommerceService {
       return created;
     } catch (e) {
       this.d.log.warn("entitlement_unavailable", { account_id: accountId, error: errMsg(e) });
-      if (this.d.config.entitlementFailMode === "closed") {
+      // A 4xx other than 429 (bad token, forbidden, missing route) is a misconfiguration, not an outage: it never opens access.
+      const status = (e as { status?: unknown }).status;
+      const rejected = typeof status === "number" && status >= 400 && status < 500 && status !== 429;
+      if (rejected || this.d.config.entitlementFailMode === "closed") {
         throw new DomainError("entitlement_unavailable", 503, "Abonnement impossible à vérifier pour le moment.");
       }
       return null;
