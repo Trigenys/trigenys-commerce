@@ -220,6 +220,94 @@ describe("produits et mouvements", () => {
   });
 });
 
+describe("recette 10/12 : quantités, réceptions multiproduits, request_id", () => {
+  const stockOf = async (h: ReturnType<typeof makeHarness>, shop: string, q: string) =>
+    ((await h.call("GET", `/v1/shops/${shop}/stock?q=${q}`)).body.stock[0]?.qty as number | undefined) ?? 0;
+
+  it("5,7 savons en pièce : 422 fractional_quantity, rien d'écrit, même pour la ligne valide", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce" });
+    await addProduct(h, shop_id, { name: "Sucre", unit: "kg" });
+    const writes = h.d1.writes;
+    const items = [{ product: "sucre", qty: 2.5 }, { product: "savon", qty: 5.7 }];
+    const r = await h.call("POST", ...mv(shop_id, { request_id: "rx", type: "in", author_phone: OWNER, items }));
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.code, "fractional_quantity");
+    assert.equal(h.d1.writes, writes);
+    assert.equal(await stockOf(h, shop_id, "sucre"), 0);
+    assert.equal(await stockOf(h, shop_id, "savon"), 0);
+  });
+
+  it("les unités de mesure gardent les décimales ; l'inventaire en pièce exige un entier", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Huile", unit: "litre" });
+    await addProduct(h, shop_id, { name: "Riz", unit: "sac de 50kg" });
+    const ok = await h.call("POST", ...mv(shop_id, { request_id: "r1", type: "in", author_phone: OWNER, items: [{ product: "huile", qty: 1.5 }, { product: "riz", qty: 3 }] }));
+    assert.equal(ok.status, 201);
+    const adj = await h.call("POST", ...mv(shop_id, { request_id: "r2", type: "adjust", author_phone: OWNER, items: [{ product: "riz", qty: 2.5 }] }));
+    assert.equal(adj.status, 422);
+    assert.equal(adj.body.error.code, "fractional_quantity");
+  });
+
+  it("seuil décimal sur un produit compté en pièce : 422", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const r = await h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "p1", author_phone: OWNER, name: "Savon", unit: "pièce", threshold: 2.5 });
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.code, "fractional_quantity");
+  });
+
+  it("réception multiproduit avec un produit inconnu : 422, aucune ligne écrite ; corrigée puis rejouée sans doublon", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce" });
+    const body = { request_id: "eli:abc:movement", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 6 }, { product: "ordinateur", qty: 2 }] };
+    const writes = h.d1.writes;
+    const r = await h.call("POST", ...mv(shop_id, body));
+    assert.equal(r.status, 422);
+    assert.equal(r.body.error.code, "unknown_product");
+    assert.equal(h.d1.writes, writes);
+    await addProduct(h, shop_id, { name: "Ordinateur", unit: "pièce" });
+    const first = await h.call("POST", ...mv(shop_id, body));
+    assert.equal(first.status, 201);
+    const again = await h.call("POST", ...mv(shop_id, body));
+    assert.equal(again.body.duplicate, true);
+    assert.equal(await stockOf(h, shop_id, "savon"), 6);
+    assert.equal(await stockOf(h, shop_id, "ordinateur"), 2);
+  });
+
+  it("contrat request_id : espaces et accents refusés en 400, sans création ; même id rejoué = même produit", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const bad = await h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "eli:abc:product:savon de marseille", author_phone: OWNER, name: "Savon de Marseille", unit: "pièce" });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error.details.field, "request_id");
+    const accent = await h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "eli:abc:product:pâte", author_phone: OWNER, name: "Pâte", unit: "pièce" });
+    assert.equal(accent.status, 400);
+    const okBody = { request_id: "eli:abc:product:3f2a9c", author_phone: OWNER, name: "Savon de Marseille", unit: "pièce" };
+    const ok = await h.call("POST", `/v1/shops/${shop_id}/products`, okBody);
+    assert.equal(ok.status, 201);
+    const again = await h.call("POST", `/v1/shops/${shop_id}/products`, okBody);
+    assert.equal(again.body.duplicate, true);
+    assert.equal(again.body.product.id, ok.body.product.id);
+    const other = await h.call("POST", `/v1/shops/${shop_id}/products`, { ...okBody, request_id: "eli:abd:product:3f2a9c" });
+    assert.equal(other.status, 409);
+    assert.equal(other.body.error.code, "duplicate_product");
+  });
+
+  it("stock négatif signalé dans la réponse du mouvement", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Ordinateur", unit: "pièce" });
+    const r = await h.call("POST", ...mv(shop_id, { request_id: "r1", type: "out", author_phone: OWNER, items: [{ product: "ordinateur", qty: 2, unit_price: 1000 }] }));
+    assert.equal(r.status, 201);
+    assert.equal(r.body.stock[0].qty, -2);
+    assert.equal(r.body.stock[0].negative, true);
+  });
+});
+
 describe("annulation par mouvement inverse", () => {
   async function setup() {
     const h = makeHarness();

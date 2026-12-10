@@ -5,7 +5,7 @@ import { DomainError, badRequest, forbidden, notFound } from "../core/errors.ts"
 import { sha256Hex } from "../core/hash.ts";
 import { closestCandidates, maskPhone, nameKey } from "../core/normalize.ts";
 import { assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
-import { crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
+import { assertQtyFitsUnit, crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
 import { buildFigures, type SummaryFigures } from "../core/summary.ts";
 import type { DebtEntry, Entitlement, Expense, Member, Movement, Product, Role, Shop } from "../core/types.ts";
 import * as v from "../core/validation.ts";
@@ -325,6 +325,7 @@ export class CommerceService {
       threshold: v.optQty(o, "threshold"),
       author_phone: v.optPhone(o, "author_phone", this.d.config.defaultCountryCode),
     };
+    if (cmd.threshold !== null) assertQtyFitsUnit(cmd.name, cmd.unit, cmd.threshold, "threshold");
     return this.idempotent(`product:${shopId}`, requestId, cmd, async () => {
       await this.writableShop(shopId);
       if (cmd.author_phone) {
@@ -392,6 +393,7 @@ export class CommerceService {
         if (product && it.unit && !sameUnit(it.unit, product.unit)) {
           throw new DomainError("unit_mismatch", 422, `« ${product.name} » se compte en ${product.unit}, pas en ${it.unit}.`, { product_id: product.id, expected_unit: product.unit });
         }
+        if (product) assertQtyFitsUnit(product.name, product.unit, it.qty, "qty", product.id);
       }
 
       const now = this.now();

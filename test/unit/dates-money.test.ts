@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { addDays, businessDate, inQuietHours, isIsoDate, isIsoInstant, localTime, periodLabel, periodRange, previousPeriodRange } from "../../src/core/dates.ts";
-import { formatQty, formatSigned, formatXaf, lineTotal } from "../../src/core/money.ts";
+import { formatQty, formatQtyUnit, formatSigned, formatXaf, lineTotal } from "../../src/core/money.ts";
 
 const TZ = "Africa/Douala";
 
@@ -69,6 +69,15 @@ describe("montants XAF", () => {
     assert.equal(formatQty(2.5), "2,5");
     assert.equal(formatQty(3), "3");
     assert.equal(formatQty(0.1 + 0.2), "0,3");
+  });
+  it("pluriel de l'unité à partir de 2", () => {
+    assert.equal(formatQtyUnit(4, "pièce"), "4 pièces");
+    assert.equal(formatQtyUnit(1.5, "pièce"), "1,5 pièce");
+    assert.equal(formatQtyUnit(-3, "carton"), "-3 cartons");
+    assert.equal(formatQtyUnit(3, "sac de 50kg"), "3 sacs de 50kg");
+    assert.equal(formatQtyUnit(5, "kg"), "5 kg");
+    assert.equal(formatQtyUnit(2, "pcs"), "2 pcs");
+    assert.equal(formatQtyUnit(2, "boîte"), "2 boîtes");
   });
   it("total de ligne arrondi à l'entier", () => {
     assert.equal(lineTotal(2.5, 500), 1250);
