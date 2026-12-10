@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "provider": "cloudflare-workers-builds",
+  "repository": "Trigenys/trigenys-commerce",
+  "workerName": "trigenys-commerce-api",
+  "runtime": "typescript-wrangler",
+  "rootDirectory": "/",
+  "buildCommand": "npm install --ignore-scripts --no-audit --no-fund && npm run check",
+  "deployCommand": "./node_modules/.bin/wrangler deploy --config wrangler.production.jsonc --keep-vars",
+  "d1Recipe": "migrations",
+  "d1DatabaseId": "a83c10dc-9dcd-48b9-9c6e-ee5b876a8707"
+}
