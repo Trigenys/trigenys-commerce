@@ -83,7 +83,7 @@ Le provisionnement passe par AppFactory (recette `typescript-wrangler` + porte `
 - `wrangler.production.jsonc` : config de production. Garder le placeholder `database_id` : AppFactory crée ou retrouve la base `trigenys-commerce-db`, injecte son UUID dans une copie temporaire, applique les migrations (`d1 migrations apply --remote`) puis déploie. `wrangler.jsonc` reste la config de développement local.
 
 Étapes :
-1. Fusionner la PR sur `main` (accord explicite requis) : le workflow provisionne la base, applique `migrations/` puis déploie. Seul `NOTIFY_URL` est renseigné en production ; `ENTITLEMENT_URL` et `CHARTS_URL` restent vides tant que ces services ne sont pas déployés.
+1. Fusionner la PR sur `main` (accord explicite requis) : le workflow provisionne la base, applique `migrations/` puis déploie. `NOTIFY_URL` et `CHARTS_URL` sont renseignés en production ; `ENTITLEMENT_URL` reste vide tant que le service n'est pas configuré.
 2. Créer les secrets, un par un, avec des valeurs générées au hasard (≥ 32 octets) : `npx wrangler secret put TOKEN_ELI`, puis `TOKEN_NOTIFY`, `NOTIFY_TOKEN`, et `ENTITLEMENT_TOKEN` / `CHARTS_TOKEN` seulement une fois ces services en place. Communiquer `TOKEN_ELI` à Eli et `TOKEN_NOTIFY` à Notify par le canal de secrets habituel. `--keep-vars` ne touche pas aux secrets déjà posés.
 3. Vérifier : `GET /health` (200), puis un appel authentifié `GET /v1/members/{numéro}`.
 4. Retour arrière : `npx wrangler rollback`. Les migrations sont additives ; ne jamais supprimer la base.
@@ -93,3 +93,8 @@ Prérequis côté AppFactory (hors de ce dépôt) : jetons de build « AppFactor
 ## Écarts avec le contrat
 
 Détail et justification en bas de `contrat-interfaces-mvp.md`, section « Écarts — commerce ». En résumé : routes supplémentaires (boutiques, membres, réglages, liste des dettes), identifiants dérivés du `request_id`, clé Notify suffixée quand il y a plusieurs destinataires, un produit inconnu rejette toute la requête (422), tests en `node:test` + `node:sqlite` au lieu de vitest/miniflare (mémoire de la machine de développement).
+
+
+### Authentification Charts
+
+Commerce est l'appelant direct de Charts pour les bilans déclenchés par Eli ou Notify. Le secret `CHARTS_TOKEN` de Commerce correspond à l'entrée `commerce` de `CHARTS_TOKENS` du Worker Charts. Ces deux secrets ont été créés côté Cloudflare le 10 décembre 2026 ; aucune valeur n'est versionnée. Le client HTTP existant est réutilisé. Eli et Notify ne nécessitent pas de jeton Charts propre pour ce flux. La qualification de rendu et de lecture de l'image signée reste à effectuer après déploiement.

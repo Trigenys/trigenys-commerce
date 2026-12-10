@@ -17,11 +17,11 @@
     }
   ],
 
-  // Variables non secrètes. Entitlement et Charts ne sont pas encore déployés : URL vides, le service reste sans eux.
+  // Variables non secrètes. Charts est déployé ; Entitlement reste non configuré.
   "vars": {
     "NOTIFY_URL": "https://trigenys-notify-staging-api.lawrynnjennifer.workers.dev",
     "ENTITLEMENT_URL": "",
-    "CHARTS_URL": "",
+    "CHARTS_URL": "https://trigenys-charts.lawrynnjennifer.workers.dev",
     "CANCEL_WINDOW_MINUTES": "10",
     "QUIET_START": "21:30",
     "QUIET_END": "07:00",
