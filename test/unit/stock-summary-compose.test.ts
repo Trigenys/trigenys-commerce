@@ -176,3 +176,47 @@ describe("rôles", () => {
     assert.ok(!canManageMember("seller", "seller"));
   });
 });
+
+describe("coût d'achat inconnu et stock négatif", () => {
+  const base = { expenses: [], previousMovements: [], previousExpenses: [], products: [product()], debts: [] };
+
+  it("un coût inconnu n'est jamais compté à zéro : bénéfice sur ventes au coût connu seulement", () => {
+    const t = computeTotals([mv({ qty: -2 }), mv({ qty: -3, unit_cost: null }), mv({ qty: 1, unit_cost: null })], []);
+    assert.equal(t.sales, 1000 + 1500 - 500);
+    assert.equal(t.cogs, 600);
+    assert.equal(t.profit, 400); // 1000 - 600, sans les 1000 de ventes au coût inconnu
+    assert.equal(t.unknown_cost_sales, 1000);
+    assert.equal(t.unknown_cost_count, 0); // 1 vente puis son annulation
+    const t2 = computeTotals([mv({ qty: -3, unit_cost: null })], []);
+    assert.equal(t2.unknown_cost_count, 1);
+    assert.equal(t2.profit, 0);
+  });
+
+  it("perte au coût inconnu : comptée à part, non chiffrée", () => {
+    const t = computeTotals([mv({ type: "loss", qty: -2, unit_cost: null }), mv({ type: "loss", qty: -1 })], []);
+    assert.equal(t.losses, 300);
+    assert.equal(t.unknown_cost_losses, 1);
+  });
+
+  it("bilan : bénéfice indéterminé affiché, jamais un « bénéfice estimé » trompeur", () => {
+    const f = buildFigures({ ...base, movements: [mv({ qty: -2 }), mv({ qty: -3, unit_cost: null })], stock: new Map([["p1", 4]]) });
+    const t = composeSummary("month", "2026-12-09", f, "full");
+    assert.match(t, /Bénéfice sur les ventes au coût connu : 400 XAF/);
+    assert.match(t, /Bénéfice indéterminé : 1 vente sans coût d'achat \(1 500 XAF de ventes\)/);
+    assert.match(t, /Reste après dépenses \(hors coûts inconnus\) : 400 XAF/);
+    assert.match(t, /Marge : 40 % des ventes au coût connu/);
+    assert.doesNotMatch(t, /Bénéfice estimé/);
+    assert.doesNotMatch(composeSummary("month", "2026-12-09", f, "seller"), /Bénéfice/);
+  });
+
+  it("bilan : les articles en stock négatif sont listés, vendeur compris", () => {
+    const f = buildFigures({ ...base, movements: [mv({ qty: -2 })], stock: new Map([["p1", -4]]) });
+    assert.deepEqual(f.negative_stock.map((p) => p.qty), [-4]);
+    for (const view of ["full", "seller"] as const) {
+      assert.match(composeSummary("day", "2026-12-09", f, view), /Stock négatif à vérifier : Savon \(-4 pièce\)/);
+    }
+    const ok = buildFigures({ ...base, movements: [mv({ qty: -2 })], stock: new Map([["p1", 0]]) });
+    assert.equal(ok.negative_stock.length, 0);
+    assert.doesNotMatch(composeSummary("day", "2026-12-09", ok, "full"), /Stock négatif/);
+  });
+});

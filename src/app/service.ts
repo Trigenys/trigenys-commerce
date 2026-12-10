@@ -724,6 +724,7 @@ function sellerFigures(f: SummaryFigures) {
     has_activity: f.has_activity,
     top_products: f.top_products,
     restock: f.restock,
+    negative_stock: f.negative_stock,
     sales_by_day: f.sales_by_day,
     previous: f.previous,
   };

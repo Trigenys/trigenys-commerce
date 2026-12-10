@@ -10,6 +10,11 @@ export interface Totals {
   losses: number;
   expenses: number;
   net: number;
+  /** Sales whose purchase cost is unknown: excluded from profit, never costed at 0. */
+  unknown_cost_sales: number;
+  unknown_cost_count: number;
+  /** Loss lines whose cost is unknown: excluded from losses. */
+  unknown_cost_losses: number;
 }
 
 export interface TopProduct {
@@ -26,13 +31,18 @@ export interface SummaryFigures extends Totals {
   /** Sale lines in the period, net of cancellations. */
   sales_count: number;
   restock: Array<{ product_id: string; name: string; qty: number; unit: string }>;
+  /** Products whose projected stock is below zero (sales are accepted; the seller must check). */
+  negative_stock: Array<{ product_id: string; name: string; qty: number; unit: string }>;
   sales_by_day: Array<{ date: string; sales: number }>;
   missing_prices: number;
   debts: { owed_to_us: number; we_owe: number };
   previous: { sales: number; has_activity: boolean };
 }
 
-const ZERO: Totals = { sales: 0, purchases: 0, cogs: 0, profit: 0, losses: 0, expenses: 0, net: 0 };
+const ZERO: Totals = {
+  sales: 0, purchases: 0, cogs: 0, profit: 0, losses: 0, expenses: 0, net: 0,
+  unknown_cost_sales: 0, unknown_cost_count: 0, unknown_cost_losses: 0,
+};
 
 /**
  * Totals of a set of journal rows. A cancellation is stored with the original type and a
@@ -47,16 +57,25 @@ export function computeTotals(movements: Movement[], expenses: Expense[]): Total
     if (m.type === "out") {
       const sold = -m.qty; // positive for a sale, negative for a cancelled sale
       if (m.unit_price === null) t.missing += sold > 0 ? 1 : -1;
-      t.sales += Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_price ?? 0);
-      t.cogs += Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_cost ?? 0);
+      const line = Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_price ?? 0);
+      t.sales += line;
+      if (m.unit_cost === null) {
+        t.unknown_cost_sales += line;
+        t.unknown_cost_count += Math.sign(sold);
+      } else {
+        t.cogs += Math.sign(sold) * lineTotal(Math.abs(sold), m.unit_cost);
+      }
     } else if (m.type === "in") {
       t.purchases += sign * lineTotal(qty, m.unit_price ?? m.unit_cost ?? 0);
     } else if (m.type === "loss") {
-      t.losses += -Math.sign(m.qty) * lineTotal(qty, m.unit_cost ?? 0);
+      if (m.unit_cost === null) t.unknown_cost_losses += -Math.sign(m.qty);
+      else t.losses += -Math.sign(m.qty) * lineTotal(qty, m.unit_cost);
     }
   }
   for (const e of expenses) t.expenses += e.amount;
-  t.profit = t.sales - t.cogs;
+  t.profit = t.sales - t.unknown_cost_sales - t.cogs; // known-cost sales only
+  t.unknown_cost_count = Math.max(t.unknown_cost_count, 0);
+  t.unknown_cost_losses = Math.max(t.unknown_cost_losses, 0);
   t.net = t.profit - t.losses - t.expenses;
   t.missing = Math.max(t.missing, 0);
   return t;
@@ -122,9 +141,17 @@ export function buildFigures(input: {
     top_products: topProducts(input.movements, input.products),
     sales_count: Math.max(0, input.movements.reduce((n, m) => (m.type === "out" ? n + (m.qty < 0 ? 1 : -1) : n), 0)),
     restock: restockList(input.products, input.stock),
+    negative_stock: negativeStock(input.products, input.stock),
     sales_by_day: salesByDay(input.movements),
     missing_prices: missing,
     debts: debtTotals(input.debts),
     previous: { sales: prev.sales, has_activity: input.previousMovements.length > 0 || input.previousExpenses.length > 0 },
   };
+}
+
+export function negativeStock(products: Product[], stock: Map<string, number>) {
+  return products
+    .filter((p) => round3(stock.get(p.id) ?? 0) < 0)
+    .map((p) => ({ product_id: p.id, name: p.name, qty: round3(stock.get(p.id) ?? 0), unit: p.unit }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
