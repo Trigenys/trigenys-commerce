@@ -32,7 +32,7 @@ class Http {
     this.o = o;
   }
 
-  async call(method: "GET" | "POST", path: string, requestId: string, body?: unknown): Promise<unknown> {
+  async call(method: "GET" | "POST" | "PUT", path: string, requestId: string, body?: unknown): Promise<unknown> {
     const doFetch: FetchLike = this.o.fetch ?? ((u, i) => fetch(u, i));
     const base = this.o.baseUrl.replace(/\/+$/, "");
     let res: Response;
@@ -58,7 +58,7 @@ class Http {
 
 /** Route without identifiers, safe to log. */
 function routeOf(path: string): string {
-  return path.replace(/\/entitlements\/[^/?]+/, "/entitlements/:account_id");
+  return path.replace(/\/entitlements\/[^/?]+/, "/entitlements/:account_id").replace(/\/tenants\/[^/]+\/schedules\/[^/]+/, "/tenants/:id/schedules/:shop");
 }
 
 export class HttpNotifyClient implements NotifyClient {
@@ -78,6 +78,12 @@ export class HttpNotifyClient implements NotifyClient {
       ...(m.media ? { media: m.media } : {}),
       ...(m.template ? { template: m.template } : {}),
     });
+  }
+
+  async syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean }> {
+    const path = `/v1/tenants/${encodeURIComponent(tenantId)}/schedules/${encodeURIComponent(shopId)}`;
+    const body = await this.http.call("PUT", path, `schedule:${shopId}`);
+    return { changed: (body as { changed?: unknown } | null)?.changed === true };
   }
 }
 

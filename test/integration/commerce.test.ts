@@ -687,6 +687,54 @@ describe("HTTP : authentification et format d'erreur", () => {
   });
 });
 
+describe("planning poussé vers Notify", () => {
+  const key = (s: { account_id: string; shop_id: string }) => `${s.account_id}/${s.shop_id}`;
+
+  it("création : Notify relit le planning de la boutique", async () => {
+    const h = makeHarness();
+    const s = await seedShop(h);
+    assert.ok(h.notify.scheduleCalls.includes(key(s)));
+    assert.deepEqual(JSON.parse(h.notify.schedules.get(key(s))!), { summary_time: "20:00", timezone: "Africa/Douala", recipients: [OWNER, MANAGER] });
+  });
+
+  it("changement d'heure : nouvelle synchro avec la nouvelle heure ; rejeu idempotent sans nouvel appel", async () => {
+    const h = makeHarness();
+    const s = await seedShop(h);
+    const body = { request_id: "st", author_phone: OWNER, summary_time: "19:30" };
+    assert.equal((await h.call("POST", `/v1/shops/${s.shop_id}/settings`, body)).status, 200);
+    assert.equal(JSON.parse(h.notify.schedules.get(key(s))!).summary_time, "19:30");
+    const calls = h.notify.scheduleCalls.length;
+    assert.equal((await h.call("POST", `/v1/shops/${s.shop_id}/settings`, body)).status, 200);
+    assert.equal(h.notify.scheduleCalls.length, calls, "un rejeu ne repousse pas");
+  });
+
+  it("Notify en panne : l'écriture du commerçant réussit et l'échec est journalisé", async () => {
+    const h = makeHarness();
+    h.notify.scheduleFailWith = new Error("notify down");
+    const acc = await h.call("POST", "/v1/accounts", { request_id: "a1", owner_phone: OWNER, owner_name: "Awa", shop_name: "Chez Awa" });
+    assert.equal(acc.status, 201);
+    assert.equal((await h.call("GET", `/v1/shops/${acc.body.shop_id}/schedule`, undefined, { token: TOKEN_NOTIFY })).status, 200);
+    assert.ok(h.logs.some((l) => l.includes('"schedule_sync_failed"') && l.includes(acc.body.shop_id)));
+  });
+
+  it("rattrapage : pousse toutes les boutiques, pagine, et un second passage ne change rien", async () => {
+    const h = makeHarness();
+    const s = await seedShop(h);
+    const second = await h.call("POST", `/v1/accounts/${s.account_id}/shops`, { request_id: "sh2", author_phone: OWNER, name: "Annexe" });
+    assert.equal(second.status, 201);
+    h.notify.schedules.clear(); // Notify ne connaît encore aucune boutique (boutiques d'avant le correctif)
+    const p1 = await h.call("POST", "/v1/jobs/schedules/sync?limit=1", undefined, { token: TOKEN_NOTIFY });
+    assert.deepEqual({ ...p1.body, next: Boolean(p1.body.next) }, { shops: 1, changed: 1, unchanged: 0, failed: 0, next: true });
+    const p2 = await h.call("POST", `/v1/jobs/schedules/sync?limit=1&after=${p1.body.next}`, undefined, { token: TOKEN_NOTIFY });
+    assert.equal(p2.body.changed, 1);
+    const again = await h.call("POST", "/v1/jobs/schedules/sync", undefined, { token: TOKEN_NOTIFY });
+    assert.deepEqual(again.body, { shops: 2, changed: 0, unchanged: 2, failed: 0, next: null });
+    assert.equal(h.notify.schedules.size, 2);
+    assert.ok(h.notify.schedules.has(key(s)));
+    assert.equal((await h.call("POST", "/v1/jobs/schedules/sync")).status, 403, "réservé à Notify");
+  });
+});
+
 async function fetchRaw(h: ReturnType<typeof makeHarness>, method: string, path: string, rawBody: string) {
   // Same router, raw body (invalid JSON).
   const { createRouter } = await import("../../src/http/router.ts");

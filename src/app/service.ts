@@ -215,6 +215,7 @@ export class CommerceService {
           { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.shop_name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
           { t: "member", member: { shop_id: shopId, phone: cmd.owner_phone, name: cmd.owner_name, role: "owner", created_at: at, removed_at: null } },
         ],
+        after: this.scheduleSync(accountId, shopId),
       };
     });
   }
@@ -240,6 +241,7 @@ export class CommerceService {
           { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
           { t: "member", member: { shop_id: shopId, phone: cmd.author_phone, name: null, role: "owner", created_at: at, removed_at: null } },
         ],
+        after: this.scheduleSync(accountId, shopId),
       };
     });
   }
@@ -256,7 +258,7 @@ export class CommerceService {
       role: v.role(o),
     };
     return this.idempotent(`member:${shopId}`, requestId, cmd, async () => {
-      const { ent } = await this.writableShop(shopId);
+      const { shop, ent } = await this.writableShop(shopId);
       const actor = await this.requireMember(shopId, cmd.author_phone);
       assertCan(canManageMember(actor.role, cmd.role), "Vous ne pouvez pas ajouter ce rôle.");
       const existing = await this.d.store.getMember(shopId, cmd.phone);
@@ -266,7 +268,8 @@ export class CommerceService {
         if (active >= ent.features.members_max) throw forbidden("limit_reached", "Nombre maximum de membres atteint pour votre formule.");
       }
       const member: Member = { shop_id: shopId, phone: cmd.phone, name: cmd.name, role: cmd.role, created_at: this.now().toISOString(), removed_at: null };
-      return { status: 201, body: { member: publicMember(member) }, ops: [{ t: "member", member }] };
+      const after = receivesReports(member.role) ? this.scheduleSync(shop.account_id, shopId) : undefined;
+      return { status: 201, body: { member: publicMember(member) }, ops: [{ t: "member", member }], ...(after ? { after } : {}) };
     });
   }
 
@@ -276,7 +279,7 @@ export class CommerceService {
     const target = v.phone({ phone: decodeURIComponent(rawPhone) }, "phone", this.d.config.defaultCountryCode);
     const cmd = { author_phone: this.phone(o, "author_phone"), phone: target };
     return this.idempotent(`member-remove:${shopId}`, requestId, cmd, async () => {
-      await this.writableShop(shopId);
+      const { shop } = await this.writableShop(shopId);
       const actor = await this.requireMember(shopId, cmd.author_phone);
       const member = await this.d.store.getMember(shopId, target);
       if (!member || member.removed_at) throw notFound("member_not_found", "Membre introuvable.");
@@ -286,6 +289,7 @@ export class CommerceService {
         status: 200,
         body: { removed: true, phone: maskPhone(target) },
         ops: [{ t: "member_remove", shop_id: shopId, phone: target, at: this.now().toISOString() }],
+        ...(receivesReports(member.role) ? { after: this.scheduleSync(shop.account_id, shopId) } : {}),
       };
     });
   }
@@ -295,13 +299,14 @@ export class CommerceService {
     const requestId = v.requestId(o);
     const cmd = { author_phone: this.phone(o, "author_phone"), summary_time: v.time(o, "summary_time") };
     return this.idempotent(`settings:${shopId}`, requestId, cmd, async () => {
-      await this.writableShop(shopId);
+      const { shop } = await this.writableShop(shopId);
       const actor = await this.requireMember(shopId, cmd.author_phone);
       assertCan(canChangeSettings(actor.role), "Réservé au patron et aux gérants.");
       return {
         status: 200,
         body: { summary_time: cmd.summary_time },
         ops: [{ t: "shop_settings", shop_id: shopId, summary_time: cmd.summary_time }],
+        after: this.scheduleSync(shop.account_id, shopId),
       };
     });
   }
@@ -605,6 +610,32 @@ export class CommerceService {
   }
 
   // ───────────────────────── planification ─────────────────────────
+
+  /** Back-fill: asks Notify to re-read every shop's schedule, one keyset page per call. Writes nothing here. */
+  async syncAllSchedules(after: string | null, rawLimit: string | null): Promise<Result> {
+    const limit = Math.min(Math.max(Number(rawLimit) || 20, 1), 20); // each PUT costs Notify a GET back here: stay far below subrequest limits
+    const shops = await this.d.store.listShops(after ?? "", limit);
+    const counts = { changed: 0, unchanged: 0, failed: 0 };
+    for (const shop of shops) counts[await this.syncSchedule(shop.account_id, shop.id)]++;
+    const next = shops.length === limit ? shops[shops.length - 1]!.id : null;
+    return { status: 200, body: { shops: shops.length, ...counts, next } };
+  }
+
+  /** After a committed write: a Notify failure never fails the merchant's write; the back-fill replays it. */
+  private scheduleSync(accountId: string, shopId: string): () => Promise<void> {
+    return async () => {
+      await this.syncSchedule(accountId, shopId);
+    };
+  }
+
+  private async syncSchedule(accountId: string, shopId: string): Promise<"changed" | "unchanged" | "failed"> {
+    try {
+      return (await this.d.notify.syncSchedule(accountId, shopId)).changed ? "changed" : "unchanged";
+    } catch (e) {
+      this.d.log.error("schedule_sync_failed", { account_id: accountId, shop_id: shopId, error: errMsg(e), retry: "POST /v1/jobs/schedules/sync" });
+      return "failed";
+    }
+  }
 
   async getSchedule(shopId: string): Promise<Result> {
     const shop = await this.loadShop(shopId);

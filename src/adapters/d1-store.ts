@@ -118,6 +118,11 @@ export class D1Store implements Store {
     return r ? toShop(r) : null;
   }
 
+  async listShops(after: string, limit: number): Promise<Shop[]> {
+    const r = await this.q("SELECT * FROM shops WHERE id > ? ORDER BY id LIMIT ?", after, limit).all<Row>();
+    return r.results.map(toShop);
+  }
+
   async countShops(accountId: string): Promise<number> {
     const r = await this.q("SELECT COUNT(*) AS c FROM shops WHERE account_id = ?", accountId).first<Row>();
     return n(r?.c ?? 0);

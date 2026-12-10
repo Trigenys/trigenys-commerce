@@ -35,6 +35,9 @@ Toutes sous `/v1`, jeton `Authorization: Bearer …`, en-tête `X-Request-Id` re
 | Eli | `GET /shops/{id}/stock?q=`, `GET /shops/{id}/summary?period=&date=` | lectures |
 | Notify | `POST /jobs/summary` | bilan envoyé aux destinataires |
 | Notify | `GET /shops/{id}/schedule` | heure du bilan, destinataires |
+| Notify | `POST /jobs/schedules/sync?after=&limit=` | rattrapage : repousse le planning de chaque boutique (20 max par appel, suivre `next`) |
+
+Commerce pousse le planning vers Notify (`PUT /v1/tenants/{account_id}/schedules/{shop_id}`, même jeton que `POST /v1/messages`) après la création d'une boutique, un changement d'heure et l'ajout ou le retrait d'un destinataire, une fois D1 écrit. Un échec chez Notify ne bloque pas l'écriture : il est journalisé `schedule_sync_failed` et le rattrapage le rejoue. Un second rattrapage répond `changed: 0`.
 
 Routes ajoutées hors contrat : voir « Écarts » ci-dessous.
 

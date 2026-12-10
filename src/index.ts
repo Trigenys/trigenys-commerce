@@ -59,7 +59,7 @@ export function redact(line: string): string {
 export function buildService(env: Env, ctx: Ctx | null): CommerceService {
   const notify: NotifyClient = env.NOTIFY_URL && env.NOTIFY_TOKEN
     ? new HttpNotifyClient({ baseUrl: env.NOTIFY_URL, token: env.NOTIFY_TOKEN })
-    : { send: () => Promise.reject(new Error("NOTIFY_URL / NOTIFY_TOKEN non configurés")) };
+    : { send: notConfigured, syncSchedule: notConfigured };
   const entitlement: EntitlementClient = env.ENTITLEMENT_URL && env.ENTITLEMENT_TOKEN
     ? new HttpEntitlementClient({ baseUrl: env.ENTITLEMENT_URL, token: env.ENTITLEMENT_TOKEN })
     : { get: () => Promise.reject(new Error("entitlement non configuré")), createTrial: () => Promise.reject(new Error("entitlement non configuré")) };
@@ -92,3 +92,7 @@ export default {
     return handle(request);
   },
 };
+
+function notConfigured(): Promise<never> {
+  return Promise.reject(new Error("NOTIFY_URL / NOTIFY_TOKEN non configurés"));
+}

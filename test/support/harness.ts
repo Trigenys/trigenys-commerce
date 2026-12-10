@@ -21,6 +21,21 @@ export class FakeNotify implements NotifyClient {
     if (this.failWith) throw this.failWith;
     this.sent.push(m);
   }
+
+  /** Like Notify: a PUT re-reads the shop's schedule from Commerce and stores it only when it changed. */
+  readSchedule: (shopId: string) => Promise<unknown> = () => Promise.reject(new Error("readSchedule not wired"));
+  schedules = new Map<string, string>();
+  scheduleCalls: string[] = [];
+  scheduleFailWith: Error | null = null;
+
+  async syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean }> {
+    this.scheduleCalls.push(`${tenantId}/${shopId}`);
+    if (this.scheduleFailWith) throw this.scheduleFailWith;
+    const value = JSON.stringify(await this.readSchedule(shopId));
+    const changed = this.schedules.get(`${tenantId}/${shopId}`) !== value;
+    this.schedules.set(`${tenantId}/${shopId}`, value);
+    return { changed };
+  }
 }
 
 export class FakeEntitlement implements EntitlementClient {
@@ -129,6 +144,7 @@ export function makeHarness(overrides: Partial<Config> = {}, startAt = "2026-12-
     log,
     newRequestId: () => "req_test",
   });
+  notify.readSchedule = async (shopId) => (await service.getSchedule(shopId)).body;
   const call: Harness["call"] = async (method, path, body, opts = {}) => {
     const headers: Record<string, string> = {};
     const token = opts.token === undefined ? TOKEN_ELI : opts.token;
