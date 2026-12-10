@@ -83,8 +83,8 @@ Le provisionnement passe par AppFactory (recette `typescript-wrangler` + porte `
 - `wrangler.production.jsonc` : config de production. Garder le placeholder `database_id` : AppFactory crée ou retrouve la base `trigenys-commerce-db`, injecte son UUID dans une copie temporaire, applique les migrations (`d1 migrations apply --remote`) puis déploie. `wrangler.jsonc` reste la config de développement local.
 
 Étapes :
-1. Fusionner la PR sur `main` (accord explicite requis) : le workflow provisionne la base, applique `migrations/` puis déploie. `NOTIFY_URL` et `CHARTS_URL` sont renseignés en production ; `ENTITLEMENT_URL` reste vide tant que ce service n'est pas déployé. Sans le secret `CHARTS_TOKEN`, aucun graphique n'est demandé.
-2. Créer les secrets, un par un, avec des valeurs générées au hasard (≥ 32 octets) : `npx wrangler secret put TOKEN_ELI`, puis `TOKEN_NOTIFY`, `NOTIFY_TOKEN`, `CHARTS_TOKEN` (même valeur que l'entrée `commerce:` de `CHARTS_TOKENS` côté charts), et `ENTITLEMENT_TOKEN` seulement une fois ce service en place. Communiquer `TOKEN_ELI` à Eli et `TOKEN_NOTIFY` à Notify par le canal de secrets habituel. `--keep-vars` ne touche pas aux secrets déjà posés.
+1. Fusionner la PR sur `main` (accord explicite requis) : le workflow provisionne la base, applique `migrations/` puis déploie. `NOTIFY_URL`, `CHARTS_URL` et `ENTITLEMENT_URL` sont renseignés en production. Sans le secret `CHARTS_TOKEN`, aucun graphique n'est demandé ; sans `ENTITLEMENT_TOKEN`, l'abonnement n'est pas consulté.
+2. Créer les secrets, un par un, avec des valeurs générées au hasard (≥ 32 octets) : `npx wrangler secret put TOKEN_ELI`, puis `TOKEN_NOTIFY`, `NOTIFY_TOKEN`, `CHARTS_TOKEN` (même valeur que l'entrée `commerce:` de `CHARTS_TOKENS` côté charts), et `ENTITLEMENT_TOKEN` (même valeur que le secret `SERVICE_TOKEN_COMMERCE` du Worker d'abonnement). Communiquer `TOKEN_ELI` à Eli et `TOKEN_NOTIFY` à Notify par le canal de secrets habituel. `--keep-vars` ne touche pas aux secrets déjà posés.
 3. Vérifier : `GET /health` (200), puis un appel authentifié `GET /v1/members/{numéro}`.
 4. Retour arrière : `npx wrangler rollback`. Les migrations sont additives ; ne jamais supprimer la base.
 
@@ -97,3 +97,7 @@ Détail et justification en bas de `contrat-interfaces-mvp.md`, section « Écar
 ### Authentification Charts
 
 Commerce appelle directement Charts pour les bilans déclenchés par Notify (`POST /v1/jobs/summary`). Le secret `CHARTS_TOKEN` de Commerce correspond à l'entrée `commerce` de `CHARTS_TOKENS` du Worker Charts. Ces deux secrets ont été créés côté Cloudflare le 10 décembre 2026 ; aucune valeur n'est versionnée. Eli et Notify n'ont pas besoin de jeton Charts pour ce flux. La qualification du rendu et de la lecture de l'image signée reste à faire après déploiement.
+
+### Authentification Entitlement
+
+Commerce lit l'abonnement (`GET /v1/entitlements/{account_id}`) et crée l'essai à l'ouverture d'un compte (`POST /v1/entitlements`). Le secret `ENTITLEMENT_TOKEN` de Commerce correspond au secret dédié `SERVICE_TOKEN_COMMERCE` du Worker d'abonnement, jamais à une entrée ajoutée dans `SERVICE_TOKENS` (secret partagé : le réécrire révoquerait les autres services). Les droits (`read`, `create`) sont fixés par `callerScopes` côté abonnement. Le graphique du bilan n'est demandé que si l'abonnement renvoie `features.charts: true` (forfait `pro` ou essai). Un compte sans abonnement (404) garde l'accès complet, sans graphique, en mode `open`.

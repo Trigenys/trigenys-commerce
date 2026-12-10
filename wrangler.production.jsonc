@@ -21,7 +21,7 @@
   // Charts n'est appelé que si CHARTS_URL et le secret CHARTS_TOKEN sont tous deux posés.
   "vars": {
     "NOTIFY_URL": "https://trigenys-notify-staging-api.lawrynnjennifer.workers.dev",
-    "ENTITLEMENT_URL": "",
+    "ENTITLEMENT_URL": "https://entitlement-service.lawrynnjennifer.workers.dev",
     "CHARTS_URL": "https://trigenys-charts.lawrynnjennifer.workers.dev",
     "CANCEL_WINDOW_MINUTES": "10",
     "QUIET_START": "21:30",
