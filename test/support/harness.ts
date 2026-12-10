@@ -54,9 +54,14 @@ export class FakeEntitlement implements EntitlementClient {
 export class FakeCharts implements ChartsClient {
   specs: ChartSpec[] = [];
   fail = false;
+  private byId = new Map<string, string>();
 
   async render(requestId: string, spec: ChartSpec): Promise<{ url: string; expires_at: string }> {
     if (this.fail) throw new Error("charts down");
+    const json = JSON.stringify(spec);
+    const seen = this.byId.get(requestId);
+    if (seen !== undefined && seen !== json) throw new Error("charts 409 request_id_conflict"); // like the real service
+    this.byId.set(requestId, json);
     this.specs.push(spec);
     return { url: `https://charts.example/${requestId}.png`, expires_at: "2026-12-10T00:00:00Z" };
   }

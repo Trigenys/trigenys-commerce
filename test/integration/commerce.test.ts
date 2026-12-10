@@ -579,6 +579,28 @@ describe("bilans", () => {
     assert.equal(r.status, 200);
     assert.equal(h.notify.sent.length, 2);
     assert.ok(h.notify.sent.every((m) => !m.media));
+    assert.ok(h.logs.some((l) => l.includes('"e":"chart_failed"') && l.includes(shop_id)), "échec du graphique journalisé");
+  });
+
+  it("graphique rejoué après une nouvelle vente : nouvelle image, pas de conflit chez charts", async () => {
+    const { h, shop_id, account_id } = await activeDay();
+    h.entitlement.charts = true;
+    const job = (id: string) => ({ request_id: id, account_id, shop_id, period: "day", date: "2026-12-09" });
+    await h.call("POST", "/v1/jobs/summary", job("a"), { token: TOKEN_NOTIFY });
+    const first = h.notify.sent[0]!.media?.url;
+    assert.ok(first);
+
+    h.notify.sent.length = 0;
+    await h.call("POST", "/v1/jobs/summary", job("a2"), { token: TOKEN_NOTIFY });
+    assert.equal(h.notify.sent[0]!.media?.url, first, "mêmes chiffres : même image");
+
+    await h.call("POST", ...mv(shop_id, { request_id: "out2", type: "out", author_phone: SELLER, items: [{ product: "savon", qty: 2 }] }));
+    h.notify.sent.length = 0;
+    await h.call("POST", "/v1/jobs/summary", job("b"), { token: TOKEN_NOTIFY });
+    const second = h.notify.sent[0]!.media?.url;
+    assert.ok(second, "le graphique est toujours joint");
+    assert.notEqual(second, first);
+    assert.ok(second.startsWith(`https://charts.example/summary:${shop_id}:day:2026-12-09:chart:`));
   });
 
   it("graphique conforme aux limites de charts : libellé ≤ 40 car., courbe au-delà de 12 jours", async () => {
