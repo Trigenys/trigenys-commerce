@@ -126,15 +126,18 @@ export class CommerceService {
       if (!created) throw new Error("abonnement absent après création de l'essai");
       return created;
     } catch (e) {
-      this.d.log.warn("entitlement_unavailable", { account_id: accountId, error: errMsg(e) });
-      // A 4xx other than 429 (bad token, forbidden, missing route) is a misconfiguration, not an outage: it never opens access.
-      const status = (e as { status?: unknown }).status;
-      const rejected = typeof status === "number" && status >= 400 && status < 500 && status !== 429;
-      if (rejected || this.d.config.entitlementFailMode === "closed") {
-        throw new DomainError("entitlement_unavailable", 503, "Abonnement impossible à vérifier pour le moment.");
-      }
+      this.entitlementFailure(e, "entitlement_unavailable", accountId, "Abonnement impossible à vérifier pour le moment.");
       return null;
     }
+  }
+
+  /** Logs an Entitlement failure, then throws 503 unless it is a temporary outage (network, 429, 5xx) in open mode. */
+  private entitlementFailure(e: unknown, event: string, accountId: string, message: string): void {
+    this.d.log.warn(event, { account_id: accountId, error: errMsg(e) });
+    // A 4xx other than 429 (bad token, forbidden, missing route) is a misconfiguration, not an outage: it never opens access.
+    const status = (e as { status?: unknown }).status;
+    const rejected = typeof status === "number" && status >= 400 && status < 500 && status !== 429;
+    if (rejected || this.d.config.entitlementFailMode === "closed") throw new DomainError("entitlement_unavailable", 503, message);
   }
 
   private async writableShop(shopId: string): Promise<{ shop: Shop; ent: Entitlement | null }> {
@@ -201,10 +204,7 @@ export class CommerceService {
           await this.d.entitlement.createTrial(requestId, accountId);
           trialCreated = true;
         } catch (e) {
-          this.d.log.warn("trial_creation_failed", { account_id: accountId, error: errMsg(e) });
-          if (this.d.config.entitlementFailMode === "closed") {
-            throw new DomainError("entitlement_unavailable", 503, "Essai impossible à créer pour le moment.");
-          }
+          this.entitlementFailure(e, "trial_creation_failed", accountId, "Essai impossible à créer pour le moment.");
         }
       }
       return {

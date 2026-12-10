@@ -44,6 +44,7 @@ export class FakeEntitlement implements EntitlementClient {
   }
 
   async createTrial(requestId: string, accountId: string): Promise<void> {
+    if (this.rejectWith !== null) throw Object.assign(new Error(`entitlement -> ${this.rejectWith}`), { status: this.rejectWith });
     if (this.unreachable) throw new Error("réseau");
     this.trials.push({ requestId, accountId });
     this.missing = false;
