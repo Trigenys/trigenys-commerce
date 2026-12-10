@@ -9,6 +9,24 @@ export function projectStock(movements: Iterable<Pick<Movement, "product_id" | "
   return out;
 }
 
+/** Units that measure (weight, volume, length) take decimals; any other unit is counted in whole units. */
+const MEASURE_UNITS = new Set([
+  "kg", "kilo", "kilos", "kilogramme", "kilogrammes", "g", "gramme", "grammes", "mg", "t", "tonne", "tonnes",
+  "l", "litre", "litres", "cl", "dl", "ml", "m", "metre", "metres", "cm", "mm", "m2", "m3",
+]);
+
+export function isDivisible(unit: string): boolean {
+  return MEASURE_UNITS.has(nameKey(unit).split(" ")[0] ?? "");
+}
+
+/** 5,7 pièces is refused whatever the client understood; only measure units accept decimals. */
+export function assertQtyFitsUnit(name: string, unit: string, qty: number, field: string, productId?: string): void {
+  if (Number.isInteger(qty) || isDivisible(unit)) return;
+  throw new DomainError("fractional_quantity", 422, `« ${name} » se compte en ${unit} : quantité entière attendue.`, {
+    field, ...(productId ? { product_id: productId } : {}), unit, qty,
+  });
+}
+
 export function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
@@ -21,6 +39,7 @@ export function stockLine(p: Product, qty: number): StockLine {
     unit: p.unit,
     threshold: p.threshold,
     below_threshold: p.threshold !== null && qty <= p.threshold,
+    negative: qty < 0,
   };
 }
 
