@@ -45,6 +45,8 @@ export interface Store {
   commit(record: IdempotencyRecord, ops: WriteOp[]): Promise<"ok" | "conflict">;
 
   getShop(shopId: string): Promise<Shop | null>;
+  /** Shops ordered by id, strictly after `after` (keyset page). */
+  listShops(after: string, limit: number): Promise<Shop[]>;
   countShops(accountId: string): Promise<number>;
   getMember(shopId: string, phone: string): Promise<Member | null>;
   listMembers(shopId: string): Promise<Member[]>;
@@ -74,6 +76,8 @@ export interface NotifyMessage {
 
 export interface NotifyClient {
   send(message: NotifyMessage): Promise<void>;
+  /** PUT /v1/tenants/{tenant}/schedules/{shop}: Notify re-reads GET /v1/shops/{shop}/schedule; changed=false when nothing moved. */
+  syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean }>;
 }
 
 export interface EntitlementClient {
