@@ -11,8 +11,8 @@ describe("HttpNotifyClient.syncSchedule (A-13)", () => {
     assert.deepEqual(await clientReplying({ changed: false }).syncSchedule("acc", "shop"), { changed: false });
   });
 
-  it("un 200 removed:true (relecture illisible) est un échec, pas un « unchanged »", async () => {
-    await assert.rejects(clientReplying({ removed: true }).syncSchedule("acc", "shop"), /notify_schedule_not_stored/);
+  it("un 200 removed:true est rendu comme removed, pas comme « unchanged »", async () => {
+    assert.deepEqual(await clientReplying({ removed: true }).syncSchedule("acc", "shop"), { changed: false, removed: true });
   });
 
   it("un 200 sans changed booléen est un échec", async () => {

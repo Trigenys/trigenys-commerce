@@ -617,10 +617,15 @@ export class CommerceService {
   async syncAllSchedules(after: string | null, rawLimit: string | null): Promise<Result> {
     const limit = Math.min(Math.max(Number(rawLimit) || 20, 1), 20); // each PUT costs Notify a GET back here: stay far below subrequest limits
     const shops = await this.d.store.listShops(after ?? "", limit);
-    const counts = { changed: 0, unchanged: 0, failed: 0 };
-    for (const shop of shops) counts[await this.syncSchedule(shop.account_id, shop.id)]++;
+    const counts = { changed: 0, unchanged: 0, removed: 0, failed: 0 };
+    const failedShops: string[] = [];
+    for (const shop of shops) {
+      const outcome = await this.syncSchedule(shop.account_id, shop.id);
+      counts[outcome]++;
+      if (outcome !== "changed" && outcome !== "unchanged") failedShops.push(shop.id); // a live shop Notify did not store
+    }
     const next = shops.length === limit ? shops[shops.length - 1]!.id : null;
-    return { status: 200, body: { shops: shops.length, ...counts, next } };
+    return { status: 200, body: { shops: shops.length, ...counts, failed_shops: failedShops, next } };
   }
 
   /** After a committed write: a Notify failure never fails the merchant's write; the back-fill replays it. */
@@ -630,9 +635,14 @@ export class CommerceService {
     };
   }
 
-  private async syncSchedule(accountId: string, shopId: string): Promise<"changed" | "unchanged" | "failed"> {
+  private async syncSchedule(accountId: string, shopId: string): Promise<"changed" | "unchanged" | "removed" | "failed"> {
     try {
-      return (await this.d.notify.syncSchedule(accountId, shopId)).changed ? "changed" : "unchanged";
+      const r = await this.d.notify.syncSchedule(accountId, shopId);
+      if (r.removed) {
+        this.d.log.error("schedule_sync_removed", { account_id: accountId, shop_id: shopId, retry: "POST /v1/jobs/schedules/sync" });
+        return "removed";
+      }
+      return r.changed ? "changed" : "unchanged";
     } catch (e) {
       this.d.log.error("schedule_sync_failed", { account_id: accountId, shop_id: shopId, error: errMsg(e), retry: "POST /v1/jobs/schedules/sync" });
       return "failed";
