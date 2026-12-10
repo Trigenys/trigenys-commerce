@@ -93,3 +93,7 @@ Prérequis côté AppFactory (hors de ce dépôt) : jetons de build « AppFactor
 ## Écarts avec le contrat
 
 Détail et justification en bas de `contrat-interfaces-mvp.md`, section « Écarts — commerce ». En résumé : routes supplémentaires (boutiques, membres, réglages, liste des dettes), identifiants dérivés du `request_id`, clé Notify suffixée quand il y a plusieurs destinataires, un produit inconnu rejette toute la requête (422), tests en `node:test` + `node:sqlite` au lieu de vitest/miniflare (mémoire de la machine de développement).
+
+### Authentification Charts
+
+Commerce appelle directement Charts pour les bilans déclenchés par Notify (`POST /v1/jobs/summary`). Le secret `CHARTS_TOKEN` de Commerce correspond à l'entrée `commerce` de `CHARTS_TOKENS` du Worker Charts. Ces deux secrets ont été créés côté Cloudflare le 10 décembre 2026 ; aucune valeur n'est versionnée. Eli et Notify n'ont pas besoin de jeton Charts pour ce flux. La qualification du rendu et de la lecture de l'image signée reste à faire après déploiement.
