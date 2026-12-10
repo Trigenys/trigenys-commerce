@@ -507,7 +507,8 @@ describe("bilans", () => {
     h.notify.sent.length = 0;
     await h.call("POST", "/v1/jobs/summary", job("b"), { token: TOKEN_NOTIFY });
     assert.equal(h.charts.specs.length, 1);
-    assert.ok(h.notify.sent.every((m) => m.media?.url.startsWith("https://charts.example/")));
+    assert.ok(h.notify.sent.every((m) => m.media?.url.startsWith(`https://charts.example/summary:${shop_id}:day:2026-12-09:chart`)));
+    assert.equal(h.charts.specs[0]!.kind, "bar");
 
     h.charts.fail = true;
     h.notify.sent.length = 0;
@@ -515,6 +516,27 @@ describe("bilans", () => {
     assert.equal(r.status, 200);
     assert.equal(h.notify.sent.length, 2);
     assert.ok(h.notify.sent.every((m) => !m.media));
+  });
+
+  it("graphique conforme aux limites de charts : libellé ≤ 40 car., courbe au-delà de 12 jours", async () => {
+    const h = makeHarness({}, "2026-12-01T10:00:00Z");
+    const { shop_id, account_id } = await seedShop(h);
+    h.entitlement.charts = true;
+    const longName = "Savon de Marseille extra doux parfum lavande grand format";
+    await addProduct(h, shop_id, { name: longName, unit: "pièce", price: 500, cost: 300 });
+    await h.call("POST", ...mv(shop_id, { request_id: "in", type: "in", author_phone: OWNER, items: [{ product: longName, qty: 500 }] }));
+    for (let d = 1; d <= 14; d++) {
+      h.clock.set(`2026-12-${String(d).padStart(2, "0")}T10:00:00Z`);
+      await h.call("POST", ...mv(shop_id, { request_id: `out${d}`, type: "out", author_phone: SELLER, items: [{ product: longName, qty: 1 }] }));
+    }
+    const job = (period: string, date: string) => ({ request_id: `${period}${date}`, account_id, shop_id, period, date });
+    await h.call("POST", "/v1/jobs/summary", job("day", "2026-12-14"), { token: TOKEN_NOTIFY });
+    await h.call("POST", "/v1/jobs/summary", job("month", "2026-12-14"), { token: TOKEN_NOTIFY });
+    const [day, month] = h.charts.specs;
+    assert.equal(day!.kind, "bar");
+    assert.ok(day!.labels.every((l) => l.length <= 40), "libellé tronqué");
+    assert.equal(month!.kind, "line");
+    assert.ok(month!.labels.length > 12 && month!.labels.length <= 31);
   });
 
   it("schedule : heure du bilan et destinataires (patron et gérant)", async () => {

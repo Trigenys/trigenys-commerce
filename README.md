@@ -83,8 +83,8 @@ Le provisionnement passe par AppFactory (recette `typescript-wrangler` + porte `
 - `wrangler.production.jsonc` : config de production. Garder le placeholder `database_id` : AppFactory crée ou retrouve la base `trigenys-commerce-db`, injecte son UUID dans une copie temporaire, applique les migrations (`d1 migrations apply --remote`) puis déploie. `wrangler.jsonc` reste la config de développement local.
 
 Étapes :
-1. Fusionner la PR sur `main` (accord explicite requis) : le workflow provisionne la base, applique `migrations/` puis déploie. Seul `NOTIFY_URL` est renseigné en production ; `ENTITLEMENT_URL` et `CHARTS_URL` restent vides tant que ces services ne sont pas déployés.
-2. Créer les secrets, un par un, avec des valeurs générées au hasard (≥ 32 octets) : `npx wrangler secret put TOKEN_ELI`, puis `TOKEN_NOTIFY`, `NOTIFY_TOKEN`, et `ENTITLEMENT_TOKEN` / `CHARTS_TOKEN` seulement une fois ces services en place. Communiquer `TOKEN_ELI` à Eli et `TOKEN_NOTIFY` à Notify par le canal de secrets habituel. `--keep-vars` ne touche pas aux secrets déjà posés.
+1. Fusionner la PR sur `main` (accord explicite requis) : le workflow provisionne la base, applique `migrations/` puis déploie. `NOTIFY_URL` et `CHARTS_URL` sont renseignés en production ; `ENTITLEMENT_URL` reste vide tant que ce service n'est pas déployé. Sans le secret `CHARTS_TOKEN`, aucun graphique n'est demandé.
+2. Créer les secrets, un par un, avec des valeurs générées au hasard (≥ 32 octets) : `npx wrangler secret put TOKEN_ELI`, puis `TOKEN_NOTIFY`, `NOTIFY_TOKEN`, `CHARTS_TOKEN` (même valeur que l'entrée `commerce:` de `CHARTS_TOKENS` côté charts), et `ENTITLEMENT_TOKEN` seulement une fois ce service en place. Communiquer `TOKEN_ELI` à Eli et `TOKEN_NOTIFY` à Notify par le canal de secrets habituel. `--keep-vars` ne touche pas aux secrets déjà posés.
 3. Vérifier : `GET /health` (200), puis un appel authentifié `GET /v1/members/{numéro}`.
 4. Retour arrière : `npx wrangler rollback`. Les migrations sont additives ; ne jamais supprimer la base.
 
