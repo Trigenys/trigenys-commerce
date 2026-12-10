@@ -37,7 +37,7 @@ Toutes sous `/v1`, jeton `Authorization: Bearer …`, en-tête `X-Request-Id` re
 | Notify | `GET /shops/{id}/schedule` | heure du bilan, destinataires |
 | Notify | `POST /jobs/schedules/sync?after=&limit=` | rattrapage : repousse le planning de chaque boutique (20 max par appel, suivre `next`) |
 
-Commerce pousse le planning vers Notify (`PUT /v1/tenants/{account_id}/schedules/{shop_id}`, même jeton que `POST /v1/messages`) après la création d'une boutique, un changement d'heure et l'ajout ou le retrait d'un destinataire, une fois D1 écrit. Un échec chez Notify ne bloque pas l'écriture : il est journalisé `schedule_sync_failed` et le rattrapage le rejoue. Un second rattrapage répond `changed: 0`.
+Commerce pousse le planning vers Notify (`PUT /v1/tenants/{account_id}/schedules/{shop_id}`, même jeton que `POST /v1/messages`) après la création d'une boutique, un changement d'heure et l'ajout ou le retrait d'un destinataire, une fois D1 écrit. Un échec chez Notify ne bloque pas l'écriture : il est journalisé `schedule_sync_failed` et le rattrapage le rejoue. Un second rattrapage répond `changed: 0`. Une réponse 2xx sans `changed` booléen, ou avec `removed: true` (Notify n'a pas pu relire le planning), compte comme `failed` (`notify_schedule_not_stored`), jamais comme `unchanged`.
 
 Routes ajoutées hors contrat : voir « Écarts » ci-dessous.
 

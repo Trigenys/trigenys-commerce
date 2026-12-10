@@ -82,8 +82,10 @@ export class HttpNotifyClient implements NotifyClient {
 
   async syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean }> {
     const path = `/v1/tenants/${encodeURIComponent(tenantId)}/schedules/${encodeURIComponent(shopId)}`;
-    const body = await this.http.call("PUT", path, `schedule:${shopId}`);
-    return { changed: (body as { changed?: unknown } | null)?.changed === true };
+    const body = (await this.http.call("PUT", path, `schedule:${shopId}`)) as { changed?: unknown; removed?: unknown } | null;
+    // A 2xx that did not store the schedule (Notify removed it after an unreadable re-read) must count as failed, not unchanged.
+    if (body?.removed === true || typeof body?.changed !== "boolean") throw new Error("notify_schedule_not_stored");
+    return { changed: body.changed };
   }
 }
 
