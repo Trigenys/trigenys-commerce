@@ -9,7 +9,7 @@ import { crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine
 import { buildFigures, type SummaryFigures } from "../core/summary.ts";
 import type { DebtEntry, Entitlement, Expense, Member, Movement, Product, Role, Shop } from "../core/types.ts";
 import * as v from "../core/validation.ts";
-import type { ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
+import type { ChartSpec, ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
 
 export interface Config {
   cancelWindowMinutes: number;
@@ -664,15 +664,17 @@ export class CommerceService {
       const values = byDay ? f.sales_by_day.map((d) => d.sales) : f.top_products.map((p) => p.sales);
       if (labels.length === 0) return null;
       const label = periodLabel(period, date);
-      // Same key as the summary: a replayed job gets the same image (charts is idempotent on request_id).
-      const res = await this.d.charts!.render(`${summaryKey}:chart`, {
+      const spec: ChartSpec = {
         kind: labels.length > 12 ? "line" : "bar",
         title: `Ventes — ${label}`,
         labels,
         series: [{ name: "Ventes", values }],
         unit: "XAF",
         theme: "light",
-      });
+      };
+      // Charts answers 409 when a request_id is reused with another spec: the key carries a hash of the spec,
+      // so a replay with the same figures gets the same image and new sales get a new one.
+      const res = await this.d.charts!.render(`${summaryKey}:chart:${(await sha256Hex(JSON.stringify(spec))).slice(0, 16)}`, spec);
       return { url: res.url, mime: "image/png", caption: `Ventes — ${label}` };
     } catch (e) {
       this.d.log.warn("chart_failed", { shop_id: shop.id, error: errMsg(e) });
