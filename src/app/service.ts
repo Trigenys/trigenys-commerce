@@ -1,5 +1,5 @@
 import { classifyExpense } from "../core/categories.ts";
-import { composeStockAlert, composeSummary } from "../core/compose.ts";
+import { composeStockAlert, composeSummary, stockAlertTemplateParams, summaryTemplateParams } from "../core/compose.ts";
 import { businessDate, inQuietHours, localTime, periodLabel, periodRange, previousPeriodRange, type Period } from "../core/dates.ts";
 import { DomainError, badRequest, forbidden, notFound } from "../core/errors.ts";
 import { sha256Hex } from "../core/hash.ts";
@@ -645,7 +645,7 @@ export class CommerceService {
           idempotency_key: await this.keyFor(baseKey, phone, to.length),
           text,
           ...(media ? { media } : {}),
-          ...(period === "day" ? { template: { name: "daily_summary", params: { shop_name: shop.name, date } } } : {}),
+          ...(period === "day" ? { template: { name: "daily_summary", params: summaryTemplateParams(shop.name, period, date, figures) } } : {}),
         });
       } catch (e) {
         failures.push(maskPhone(phone));
@@ -702,7 +702,7 @@ export class CommerceService {
             to: phone,
             idempotency_key: await this.keyFor(baseKey, phone, to.length),
             text: composeStockAlert(line),
-            template: { name: "stock_alert", params: { product: line.name, qty: line.qty, unit: line.unit } },
+            template: { name: "stock_alert", params: stockAlertTemplateParams(shop.name, line) },
           });
         }
       } catch (e) {

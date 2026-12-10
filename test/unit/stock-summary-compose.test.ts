@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { crossesThreshold, deltaFor, projectStock, resolveProduct, round3, sameUnit, unknownProductError } from "../../src/core/stock.ts";
 import { buildFigures, computeTotals } from "../../src/core/summary.ts";
-import { ALLOWED_EMOJIS, MAX_EMOJIS_PER_MESSAGE, composeStockAlert, composeSummary, countEmojis } from "../../src/core/compose.ts";
+import { ALLOWED_EMOJIS, MAX_EMOJIS_PER_MESSAGE, composeStockAlert, composeSummary, countEmojis, stockAlertTemplateParams, summaryTemplateParams } from "../../src/core/compose.ts";
 import { classifyExpense } from "../../src/core/categories.ts";
 import { canCancelAny, canManageMember, canSeeMargins, receivesReports } from "../../src/core/roles.ts";
 import { DomainError } from "../../src/core/errors.ts";
@@ -101,6 +101,22 @@ describe("composition du bilan", () => {
       stock: new Map([["p1", 3]]),
       debts,
     });
+
+  it("paramètres des modèles Notify : clés du contrat, valeurs non vides sur une ligne", () => {
+    const f = buildFigures({
+      movements: [mv({ qty: -2 }), mv({ qty: -1 }), mv({ qty: 1 }), mv({ type: "in", qty: 5 })], // 2 ventes, 1 annulation, 1 entrée
+      expenses: [], previousMovements: [], previousExpenses: [], products: [product()], stock: new Map(), debts: [],
+    });
+    assert.equal(f.sales_count, 1);
+    assert.deepEqual(summaryTemplateParams("Chez\tAwa\n", "day", "2026-12-09", f), {
+      shop: "Chez Awa", period: "mercredi 9 décembre", count: "1", total: "1 000 XAF", top_item: "Savon",
+    });
+    const empty = buildFigures({ movements: [mv({ type: "in", qty: 5 })], expenses: [], previousMovements: [], previousExpenses: [], products: [product()], stock: new Map(), debts: [] });
+    assert.equal(summaryTemplateParams("A", "day", "2026-12-09", empty).top_item, "aucun");
+    assert.deepEqual(stockAlertTemplateParams("Chez Awa", { product_id: "p1", name: "Savon", qty: 3, unit: "pièce", threshold: 5, below_threshold: true }), {
+      shop: "Chez Awa", product: "Savon", quantity: "3",
+    });
+  });
 
   it("vue complète : marges, dépenses, dettes, à racheter, comparaison", () => {
     const t = composeSummary("day", "2026-12-09", figures(), "full");

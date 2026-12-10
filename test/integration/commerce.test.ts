@@ -409,6 +409,10 @@ describe("alertes de rupture", () => {
     assert.deepEqual(h.notify.sent.map((m) => m.to).sort(), [OWNER, MANAGER].sort());
     assert.ok(h.notify.sent.every((m) => m.tenant_id === account_id));
     assert.ok(h.notify.sent.every((m) => m.template?.name === "stock_alert"));
+    for (const m of h.notify.sent) {
+      assert.deepEqual(Object.keys(m.template!.params).sort(), ["product", "quantity", "shop"]);
+      for (const val of Object.values(m.template!.params)) assert.match(String(val), /^[^\r\n\t]{1,250}$/);
+    }
     assert.ok(h.notify.sent.every((m) => /^alert:prd_\d+:2026-12-09(:[0-9a-f]{8})?$/.test(m.idempotency_key)));
   });
 
@@ -508,6 +512,9 @@ describe("bilans", () => {
       assert.ok(m.idempotency_key.startsWith(`summary:${shop_id}:day:2026-12-09`));
       assert.equal(m.tenant_id, account_id);
       assert.equal(m.template?.name, "daily_summary");
+      // Notify contract (tenant-templates.ts): exactly these keys, non-empty one-line strings.
+      assert.deepEqual(Object.keys(m.template!.params).sort(), ["count", "period", "shop", "top_item", "total"]);
+      for (const val of Object.values(m.template!.params)) assert.match(String(val), /^[^\r\n\t]{1,250}$/);
       assert.match(m.text, /Bénéfice/);
     }
     assert.notEqual(h.notify.sent[0]!.idempotency_key, h.notify.sent[1]!.idempotency_key);
