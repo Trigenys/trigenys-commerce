@@ -33,12 +33,22 @@ export function composeSummary(period: Period, date: string, f: SummaryFigures, 
   lines.push(`Ventes : ${formatXaf(f.sales)}`);
   if (view === "full") {
     lines.push(`Achats : ${formatXaf(f.purchases)}`);
-    lines.push(`Bénéfice estimé : ${formatXaf(f.profit)}`);
+    const unknown = f.unknown_cost_count > 0;
+    if (unknown) {
+      lines.push(`Bénéfice sur les ventes au coût connu : ${formatXaf(f.profit)}`);
+      const n = f.unknown_cost_count;
+      lines.push(`Bénéfice indéterminé : ${n} vente${n > 1 ? "s" : ""} sans coût d'achat (${formatXaf(f.unknown_cost_sales)} de ventes). Ajoutez le coût pour le connaître.`);
+    } else {
+      lines.push(`Bénéfice estimé : ${formatXaf(f.profit)}`);
+    }
     if (f.losses > 0) lines.push(`Pertes : ${formatXaf(f.losses)}`);
+    if (f.unknown_cost_losses > 0) lines.push(`Pertes sans coût connu : ${f.unknown_cost_losses}, non chiffrées`);
     lines.push(`Dépenses : ${formatXaf(f.expenses)}`);
-    lines.push(`Reste après dépenses : ${formatXaf(f.net)}`);
-    if (period === "month" && f.sales > 0) {
-      lines.push(`Marge : ${Math.round((f.profit / f.sales) * 100)} % des ventes`);
+    const partial = unknown || f.unknown_cost_losses > 0;
+    lines.push(`Reste après dépenses${partial ? " (hors coûts inconnus)" : ""} : ${formatXaf(f.net)}`);
+    const knownSales = f.sales - f.unknown_cost_sales;
+    if (period === "month" && knownSales > 0) {
+      lines.push(`Marge : ${Math.round((f.profit / knownSales) * 100)} % des ventes${unknown ? " au coût connu" : ""}`);
     }
   }
   if (f.top_products.length) {
@@ -46,6 +56,9 @@ export function composeSummary(period: Period, date: string, f: SummaryFigures, 
     lines.push(`Les plus vendus : ${top}`);
   }
   if (f.restock.length) lines.push(`⚠️ À racheter : ${f.restock.map((p) => p.name).join(", ")}`);
+  if (f.negative_stock.length) {
+    lines.push(`Stock négatif à vérifier : ${f.negative_stock.map((p) => `${p.name} (${formatQty(p.qty)} ${p.unit})`).join(", ")}`);
+  }
   const cmp = comparisonLine(period, f.sales, f.previous);
   if (cmp) lines.push(cmp);
   if (view === "full") {
