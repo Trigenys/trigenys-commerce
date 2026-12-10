@@ -105,4 +105,6 @@ export interface StockLine {
   unit: string;
   threshold: number | null;
   below_threshold: boolean;
+  /** Stock below zero: more went out than was recorded in. To check. */
+  negative: boolean;
 }
