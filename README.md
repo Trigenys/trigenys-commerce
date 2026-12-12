@@ -91,7 +91,7 @@ Le provisionnement passe par AppFactory (recette `typescript-wrangler` + porte `
 3. Vérifier : `GET /health` (200), puis un appel authentifié `GET /v1/members/{numéro}`.
 4. Retour arrière : `npx wrangler rollback`. Les migrations sont additives ; ne jamais supprimer la base.
 
-Prérequis côté AppFactory (hors de ce dépôt) : jetons de build « AppFactory D1 Builds » enregistrés avec D1 Edit et Workers Scripts Edit. Le premier déploiement réel qualifie la recette chez Cloudflare.
+Prérequis côté AppFactory (hors de ce dépôt) : jeton de build « appfactory-api build token » enregistrés avec D1 Edit et Workers Scripts Edit. Le premier déploiement réel qualifie la recette chez Cloudflare.
 
 ## Écarts avec le contrat
 
