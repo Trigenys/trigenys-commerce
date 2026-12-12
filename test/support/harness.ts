@@ -27,10 +27,15 @@ export class FakeNotify implements NotifyClient {
   schedules = new Map<string, string>();
   scheduleCalls: string[] = [];
   scheduleFailWith: Error | null = null;
+  scheduleRemoved = false;
 
-  async syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean }> {
+  async syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean; removed?: true }> {
     this.scheduleCalls.push(`${tenantId}/${shopId}`);
     if (this.scheduleFailWith) throw this.scheduleFailWith;
+    if (this.scheduleRemoved) {
+      this.schedules.delete(`${tenantId}/${shopId}`);
+      return { changed: false, removed: true };
+    }
     const value = JSON.stringify(await this.readSchedule(shopId));
     const changed = this.schedules.get(`${tenantId}/${shopId}`) !== value;
     this.schedules.set(`${tenantId}/${shopId}`, value);

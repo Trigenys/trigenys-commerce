@@ -77,7 +77,7 @@ export interface NotifyMessage {
 export interface NotifyClient {
   send(message: NotifyMessage): Promise<void>;
   /** PUT /v1/tenants/{tenant}/schedules/{shop}: Notify re-reads GET /v1/shops/{shop}/schedule; changed=false when nothing moved. */
-  syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean }>;
+  syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean; removed?: true }>;
 }
 
 export interface EntitlementClient {

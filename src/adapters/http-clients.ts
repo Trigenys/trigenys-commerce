@@ -80,10 +80,13 @@ export class HttpNotifyClient implements NotifyClient {
     });
   }
 
-  async syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean }> {
+  async syncSchedule(tenantId: string, shopId: string): Promise<{ changed: boolean; removed?: true }> {
     const path = `/v1/tenants/${encodeURIComponent(tenantId)}/schedules/${encodeURIComponent(shopId)}`;
-    const body = await this.http.call("PUT", path, `schedule:${shopId}`);
-    return { changed: (body as { changed?: unknown } | null)?.changed === true };
+    const body = (await this.http.call("PUT", path, `schedule:${shopId}`)) as { changed?: unknown; removed?: unknown } | null;
+    // Notify drops its row when Commerce answers shop_not_found: a stored-nothing outcome, never "unchanged".
+    if (body?.removed === true) return { changed: false, removed: true };
+    if (typeof body?.changed !== "boolean") throw new Error("notify_schedule_not_stored");
+    return { changed: body.changed };
   }
 }
 

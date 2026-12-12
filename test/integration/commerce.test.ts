@@ -812,14 +812,34 @@ describe("planning poussé vers Notify", () => {
     assert.equal(second.status, 201);
     h.notify.schedules.clear(); // Notify ne connaît encore aucune boutique (boutiques d'avant le correctif)
     const p1 = await h.call("POST", "/v1/jobs/schedules/sync?limit=1", undefined, { token: TOKEN_NOTIFY });
-    assert.deepEqual({ ...p1.body, next: Boolean(p1.body.next) }, { shops: 1, changed: 1, unchanged: 0, failed: 0, next: true });
+    assert.deepEqual({ ...p1.body, next: Boolean(p1.body.next) }, { shops: 1, changed: 1, unchanged: 0, removed: 0, failed: 0, failed_shops: [], next: true });
     const p2 = await h.call("POST", `/v1/jobs/schedules/sync?limit=1&after=${p1.body.next}`, undefined, { token: TOKEN_NOTIFY });
     assert.equal(p2.body.changed, 1);
     const again = await h.call("POST", "/v1/jobs/schedules/sync", undefined, { token: TOKEN_NOTIFY });
-    assert.deepEqual(again.body, { shops: 2, changed: 0, unchanged: 2, failed: 0, next: null });
+    assert.deepEqual(again.body, { shops: 2, changed: 0, unchanged: 2, removed: 0, failed: 0, failed_shops: [], next: null });
     assert.equal(h.notify.schedules.size, 2);
     assert.ok(h.notify.schedules.has(key(s)));
     assert.equal((await h.call("POST", "/v1/jobs/schedules/sync")).status, 403, "réservé à Notify");
+  });
+
+  it("A-13 : un planning retiré ou en échec chez Notify n'est jamais compté « unchanged » et la boutique est listée", async () => {
+    const h = makeHarness();
+    const s = await seedShop(h);
+    h.notify.scheduleRemoved = true;
+    const removed = await h.call("POST", "/v1/jobs/schedules/sync", undefined, { token: TOKEN_NOTIFY });
+    assert.deepEqual(removed.body, { shops: 1, changed: 0, unchanged: 0, removed: 1, failed: 0, failed_shops: [s.shop_id], next: null });
+    assert.ok(h.logs.some((l) => l.includes('"schedule_sync_removed"') && l.includes(s.shop_id)));
+    h.notify.scheduleRemoved = false;
+    h.notify.scheduleFailWith = new Error("notify_schedule_not_stored");
+    const failed = await h.call("POST", "/v1/jobs/schedules/sync", undefined, { token: TOKEN_NOTIFY });
+    assert.deepEqual(failed.body, { shops: 1, changed: 0, unchanged: 0, removed: 0, failed: 1, failed_shops: [s.shop_id], next: null });
+  });
+
+  it("A-13 : GET schedule d'une boutique inconnue répond 404 shop_not_found (contrat du filtre Notify)", async () => {
+    const h = makeHarness();
+    const r = await h.call("GET", "/v1/shops/shop_inconnue/schedule", undefined, { token: TOKEN_NOTIFY });
+    assert.equal(r.status, 404);
+    assert.equal(r.body.error.code, "shop_not_found");
   });
 });
 
