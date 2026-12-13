@@ -39,6 +39,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", pattern: re(`/v1/accounts/${ID}/shops`), callers: ELI, run: (s, c) => c.body().then((b) => s.createShop(c.params[0]!, b)) },
   { method: "GET", pattern: re(`/v1/members/${ID}`), callers: ELI, run: (s, c) => s.getMemberships(c.params[0]!) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members`), callers: ELI, run: (s, c) => c.body().then((b) => s.addMember(c.params[0]!, b)) },
+  { method: "POST", pattern: re(`/v1/shops/${ID}/members/${ID}/name`), callers: ELI, run: (s, c) => c.body().then((b) => s.setMemberName(c.params[0]!, c.params[1]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members/${ID}/remove`), callers: ELI, run: (s, c) => c.body().then((b) => s.removeMember(c.params[0]!, c.params[1]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/settings`), callers: ELI, run: (s, c) => c.body().then((b) => s.updateSettings(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/products`), callers: ELI, run: (s, c) => c.body().then((b) => s.createProduct(c.params[0]!, b)) },

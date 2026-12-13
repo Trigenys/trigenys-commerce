@@ -16,6 +16,7 @@ export type WriteOp =
   | { t: "shop"; shop: Shop }
   | { t: "member"; member: Member }
   | { t: "member_remove"; shop_id: string; phone: string; at: string }
+  | { t: "member_name"; shop_id: string; phone: string; name: string }
   | { t: "shop_settings"; shop_id: string; summary_time: string }
   | { t: "product"; product: Product }
   | { t: "movement"; movement: Movement }
@@ -36,6 +37,7 @@ export interface Membership {
   shop_id: string;
   shop_name: string;
   role: Member["role"];
+  name: string | null;
 }
 
 /** Persistence port. Implemented over D1 in production and over node:sqlite in tests. */

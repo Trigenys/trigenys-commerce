@@ -179,7 +179,7 @@ export class CommerceService {
     if (!first) throw notFound("unknown_member", "Numéro inconnu.");
     return {
       status: 200,
-      body: { account_id: first.account_id, shop_id: first.shop_id, role: first.role, shops: list },
+      body: { account_id: first.account_id, shop_id: first.shop_id, role: first.role, name: first.name, shops: list },
     };
   }
 
@@ -294,6 +294,24 @@ export class CommerceService {
     });
   }
 
+  /** Nom d'affichage d'un membre. Chacun nomme sa propre ligne ; le patron et le gérant, celles qu'ils gèrent. */
+  async setMemberName(shopId: string, rawPhone: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const requestId = v.requestId(o);
+    const target = v.phone({ phone: decodeURIComponent(rawPhone) }, "phone", this.d.config.defaultCountryCode);
+    const name = v.str(o, "name", { max: 80 }).trim().replace(/\s+/g, " ");
+    if (!name) throw badRequest("« name » : nom attendu.", { field: "name" });
+    const cmd = { author_phone: this.phone(o, "author_phone"), phone: target, name };
+    return this.idempotent(`member-name:${shopId}`, requestId, cmd, async () => {
+      const actor = await this.requireMember(shopId, cmd.author_phone);
+      const member = await this.d.store.getMember(shopId, target);
+      if (!member || member.removed_at) throw notFound("member_not_found", "Membre introuvable.");
+      if (actor.phone !== target) assertCan(canManageMember(actor.role, member.role), "Vous ne pouvez pas renommer ce membre.");
+      const ops: WriteOp[] = member.name === name ? [] : [{ t: "member_name", shop_id: shopId, phone: target, name }];
+      return { status: 200, body: { member: publicMember({ ...member, name }) }, ops };
+    });
+  }
+
   async updateSettings(shopId: string, raw: unknown): Promise<Result> {
     const o = v.asObject(raw);
     const requestId = v.requestId(o);
@@ -381,6 +399,9 @@ export class CommerceService {
       items,
       occurred_at: v.optInstant(o, "occurred_at"),
     };
+    const customer = v.optStr(o, "customer", 80);
+    // Clé absente quand non fournie : l'empreinte des requêtes déjà rejouables ne change pas.
+    if (customer) Object.assign(cmd, { customer });
     return this.idempotent(`movement:${shopId}`, requestId, cmd, async () => {
       const { shop } = await this.writableShop(shopId);
       await this.requireMember(shopId, cmd.author_phone);
@@ -427,6 +448,7 @@ export class CommerceService {
           business_date: date,
           batch_id: batchId,
           cancels_id: null,
+          customer: customer && type === "out" ? customer : null,
           created_at: now.toISOString(),
         };
         ids.push(movement.id);
@@ -471,6 +493,7 @@ export class CommerceService {
         author_phone: actor.phone,
         source: "cancel",
         cancels_id: original.id,
+        customer: original.customer,
         created_at: now.toISOString(),
         occurred_at: now.toISOString(),
       };
