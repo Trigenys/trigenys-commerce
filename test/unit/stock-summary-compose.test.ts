@@ -15,7 +15,7 @@ const product = (over: Partial<Product> = {}): Product => ({
 let seq = 0;
 const mv = (over: Partial<Movement>): Movement => ({
   id: `m${++seq}`, shop_id: "s1", product_id: "p1", type: "out", qty: -1, unit_price: 500, unit_cost: 300, author_phone: "+237677000003",
-  source: "text", occurred_at: "2026-12-09T10:00:00Z", business_date: "2026-12-09", batch_id: "b1", cancels_id: null, created_at: "2026-12-09T10:00:00Z", ...over,
+  source: "text", occurred_at: "2026-12-09T10:00:00Z", business_date: "2026-12-09", batch_id: "b1", cancels_id: null, customer: null, created_at: "2026-12-09T10:00:00Z", ...over,
 });
 const expense = (amount: number): Expense => ({
   id: "e1", shop_id: "s1", amount, label: "transport", category: "transport", author_phone: null, occurred_at: "2026-12-09T10:00:00Z", business_date: "2026-12-09",
