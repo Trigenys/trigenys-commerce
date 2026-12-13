@@ -122,6 +122,51 @@ describe("comptes et membres", () => {
   });
 });
 
+describe("nom du membre et client de la vente", () => {
+  const nameUrl = (shop: string, phone: string) => `/v1/shops/${shop}/members/${encodeURIComponent(phone)}/name`;
+
+  it("chacun enregistre son nom ; GET /v1/members le renvoie ; rejouer ne réécrit rien", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const r = await h.call("POST", nameUrl(shop_id, SELLER), { request_id: "n1", author_phone: SELLER, name: "  Jean   Paul " });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.member.name, "Jean Paul");
+    assert.ok(!JSON.stringify(r.body).includes(SELLER), "numéro masqué");
+    const again = await h.call("POST", nameUrl(shop_id, SELLER), { request_id: "n1", author_phone: SELLER, name: "  Jean   Paul " });
+    assert.deepEqual(again.body, { ...r.body, duplicate: true });
+    const m = await h.call("GET", `/v1/members/${encodeURIComponent(SELLER)}`);
+    assert.equal(m.body.name, "Jean Paul");
+    const same = await h.call("POST", nameUrl(shop_id, SELLER), { request_id: "n2", author_phone: SELLER, name: "Jean Paul" });
+    assert.equal(same.status, 200, "même nom, autre request_id : succès sans écriture");
+  });
+
+  it("le vendeur ne renomme pas un autre ; le patron renomme le vendeur ; nom vide refusé", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const ko = await h.call("POST", nameUrl(shop_id, OWNER), { request_id: "n3", author_phone: SELLER, name: "Chef" });
+    assert.equal(ko.status, 403);
+    const ok = await h.call("POST", nameUrl(shop_id, SELLER), { request_id: "n4", author_phone: OWNER, name: "Awa" });
+    assert.equal(ok.status, 200);
+    const empty = await h.call("POST", nameUrl(shop_id, OWNER), { request_id: "n5", author_phone: OWNER, name: "   " });
+    assert.equal(empty.status, 400);
+    const gone = await h.call("POST", nameUrl(shop_id, STRANGER), { request_id: "n6", author_phone: OWNER, name: "X" });
+    assert.equal(gone.status, 404);
+  });
+
+  it("la vente garde le client s'il est donné, sinon rien ; l'achat l'ignore", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500 });
+    await h.call("POST", ...mv(shop_id, { request_id: "c0", type: "in", author_phone: OWNER, customer: "Fournisseur", items: [{ product: "savon", qty: 10 }] }));
+    const a = await h.call("POST", ...mv(shop_id, { request_id: "c1", type: "out", author_phone: SELLER, customer: "Paul", items: [{ product: "savon", qty: 2 }] }));
+    assert.equal(a.status, 201);
+    const b = await h.call("POST", ...mv(shop_id, { request_id: "c2", type: "out", author_phone: SELLER, items: [{ product: "savon", qty: 1 }] }));
+    assert.equal(b.status, 201);
+    const rows = h.d1.db.prepare("SELECT type, customer FROM movements ORDER BY created_at, id").all() as { type: string; customer: string | null }[];
+    assert.deepEqual(rows.map((r) => [r.type, r.customer]), [["in", null], ["out", "Paul"], ["out", null]]);
+  });
+});
+
 describe("produits et mouvements", () => {
   it("résout nom, alias, casse, accents et identifiant ; le stock est la somme des mouvements", async () => {
     const h = makeHarness();

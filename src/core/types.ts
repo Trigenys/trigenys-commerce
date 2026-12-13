@@ -58,6 +58,8 @@ export interface Movement {
   business_date: string;
   batch_id: string;
   cancels_id: string | null;
+  /** Client nommé à la vente, sinon null. */
+  customer: string | null;
   created_at: string;
 }
 

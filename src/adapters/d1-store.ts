@@ -75,6 +75,8 @@ export class D1Store implements Store {
       }
       case "member_remove":
         return [this.q("UPDATE members SET removed_at = ? WHERE shop_id = ? AND phone = ? AND removed_at IS NULL", op.at, op.shop_id, op.phone)];
+      case "member_name":
+        return [this.q("UPDATE members SET name = ? WHERE shop_id = ? AND phone = ? AND removed_at IS NULL", op.name, op.shop_id, op.phone)];
       case "shop_settings":
         return [this.q("UPDATE shops SET summary_time = ? WHERE id = ?", op.summary_time, op.shop_id)];
       case "product": {
@@ -90,8 +92,8 @@ export class D1Store implements Store {
         const m = op.movement;
         return [
           this.q(
-            "INSERT INTO movements (id, shop_id, product_id, type, qty, unit_price, unit_cost, author_phone, source, occurred_at, business_date, batch_id, cancels_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            m.id, m.shop_id, m.product_id, m.type, m.qty, m.unit_price, m.unit_cost, m.author_phone, m.source, m.occurred_at, m.business_date, m.batch_id, m.cancels_id, m.created_at,
+            "INSERT INTO movements (id, shop_id, product_id, type, qty, unit_price, unit_cost, author_phone, source, occurred_at, business_date, batch_id, cancels_id, customer, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            m.id, m.shop_id, m.product_id, m.type, m.qty, m.unit_price, m.unit_cost, m.author_phone, m.source, m.occurred_at, m.business_date, m.batch_id, m.cancels_id, m.customer, m.created_at,
           ),
         ];
       }
@@ -140,11 +142,11 @@ export class D1Store implements Store {
 
   async membershipsOf(phone: string): Promise<Membership[]> {
     const { results } = await this.q(
-      "SELECT s.account_id, s.id AS shop_id, s.name AS shop_name, m.role FROM members m JOIN shops s ON s.id = m.shop_id " +
+      "SELECT s.account_id, s.id AS shop_id, s.name AS shop_name, m.role, m.name FROM members m JOIN shops s ON s.id = m.shop_id " +
         "WHERE m.phone = ? AND m.removed_at IS NULL ORDER BY m.created_at, s.id",
       phone,
     ).all<Row>();
-    return results.map((r) => ({ account_id: s(r.account_id), shop_id: s(r.shop_id), shop_name: s(r.shop_name), role: s(r.role) as Member["role"] }));
+    return results.map((r) => ({ account_id: s(r.account_id), shop_id: s(r.shop_id), shop_name: s(r.shop_name), role: s(r.role) as Member["role"], name: sn(r.name) }));
   }
 
   async listProducts(shopId: string): Promise<Product[]> {
@@ -241,6 +243,6 @@ function toMovement(r: Row): Movement {
   return {
     id: s(r.id), shop_id: s(r.shop_id), product_id: s(r.product_id), type: s(r.type) as Movement["type"], qty: n(r.qty),
     unit_price: nn(r.unit_price), unit_cost: nn(r.unit_cost), author_phone: s(r.author_phone), source: s(r.source),
-    occurred_at: s(r.occurred_at), business_date: s(r.business_date), batch_id: s(r.batch_id), cancels_id: sn(r.cancels_id), created_at: s(r.created_at),
+    occurred_at: s(r.occurred_at), business_date: s(r.business_date), batch_id: s(r.batch_id), cancels_id: sn(r.cancels_id), customer: sn(r.customer), created_at: s(r.created_at),
   };
 }
