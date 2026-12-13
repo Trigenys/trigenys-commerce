@@ -955,3 +955,90 @@ describe("historique des ventes", () => {
     assert.equal((await get("&seller=abc", OWNER)).status, 400);
   });
 });
+
+describe("UX-08 : chaque action est réautorisée au moment où elle s'exécute", () => {
+  it("lecture du rôle et des actions permises, sans écriture ; un membre retiré n'a plus d'actions", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const writes = h.d1.writes;
+    const seller = await h.call("GET", `/v1/members/${encodeURIComponent(SELLER)}`);
+    assert.equal(seller.status, 200);
+    assert.equal(seller.body.role, "seller");
+    assert.ok(seller.body.actions.includes("movement.record"));
+    assert.ok(!seller.body.actions.includes("expense.record"));
+    assert.ok(!seller.body.actions.includes("product.cost"));
+    assert.deepEqual(seller.body.shops[0].actions, seller.body.actions);
+    const manager = await h.call("GET", `/v1/members/${encodeURIComponent(MANAGER)}`);
+    assert.ok(manager.body.actions.includes("expense.record"));
+    assert.ok(manager.body.actions.includes("member.add.seller"));
+    assert.ok(!manager.body.actions.includes("member.add.manager"));
+    const owner = await h.call("GET", `/v1/members/${encodeURIComponent(OWNER)}`);
+    assert.ok(owner.body.actions.includes("member.add.manager"));
+    assert.ok(!owner.body.actions.includes("member.add.owner"));
+    assert.equal(h.d1.writes, writes, "une lecture ne modifie rien");
+
+    await h.call("POST", `/v1/shops/${shop_id}/members/${encodeURIComponent(SELLER)}/remove`, { request_id: "rm", author_phone: OWNER });
+    assert.equal((await h.call("GET", `/v1/members/${encodeURIComponent(SELLER)}`)).status, 404);
+  });
+
+  it("option interdite saisie à la main : le vendeur est refusé, même sans passer par le menu", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const cost = await h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "p1", author_phone: SELLER, name: "Riz", unit: "kg", cost: 600 });
+    assert.equal(cost.status, 403);
+    assert.equal(cost.body.error.code, "forbidden");
+    const settings = await h.call("POST", `/v1/shops/${shop_id}/settings`, { request_id: "s1", author_phone: SELLER, summary_time: "18:00" });
+    assert.equal(settings.body.error.code, "forbidden");
+    const add = await h.call("POST", `/v1/shops/${shop_id}/members`, { request_id: "m1", author_phone: SELLER, phone: "+237677000020", role: "seller" });
+    assert.equal(add.body.error.code, "forbidden");
+    // Sans auteur, un prix d'achat ne peut pas être contrôlé : refusé plutôt qu'accepté.
+    const anon = await h.call("POST", `/v1/shops/${shop_id}/products`, { request_id: "p2", name: "Sucre", unit: "kg", cost: 600 });
+    assert.equal(anon.status, 403);
+    assert.equal(anon.body.error.code, "author_required");
+    const rows = h.d1.db.prepare("SELECT COUNT(*) AS c FROM products").get() as { c: number };
+    assert.equal(rows.c, 0);
+  });
+
+  it("permission révoquée entre le menu et l'exécution : le gérant retiré ne peut plus rien faire", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const menu = await h.call("GET", `/v1/members/${encodeURIComponent(MANAGER)}`);
+    assert.ok(menu.body.actions.includes("expense.record"));
+    await h.call("POST", `/v1/shops/${shop_id}/members/${encodeURIComponent(MANAGER)}/remove`, { request_id: "rm", author_phone: OWNER });
+    const r = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "e1", amount: 1000, label: "transport", author_phone: MANAGER });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.error.code, "not_member");
+  });
+
+  it("changement de boutique : un membre d'une boutique n'agit pas sur une autre du même compte", async () => {
+    const h = makeHarness();
+    const s = await seedShop(h);
+    const annexe = await h.call("POST", `/v1/accounts/${s.account_id}/shops`, { request_id: "sh2", author_phone: OWNER, name: "Annexe" });
+    assert.equal(annexe.status, 201);
+    const other = annexe.body.shop_id as string;
+    await addProduct(h, other, { name: "Savon", unit: "pièce" });
+    for (const phone of [MANAGER, SELLER]) {
+      const r = await h.call("POST", ...mv(other, { request_id: `x-${phone.slice(-2)}`, type: "in", author_phone: phone, items: [{ product: "savon", qty: 1 }] }));
+      assert.equal(r.status, 403);
+      assert.equal(r.body.error.code, "not_member");
+    }
+    const exp = await h.call("POST", `/v1/shops/${other}/expenses`, { request_id: "e1", amount: 1000, label: "transport", author_phone: MANAGER });
+    assert.equal(exp.body.error.code, "not_member");
+  });
+
+  it("confirmation venant d'un autre utilisateur : rejouer le request_id avec un autre auteur ne réutilise pas l'action", async () => {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    const asSeller = { request_id: "eli:conf:expense", amount: 1000, label: "transport", author_phone: SELLER };
+    const ko = await h.call("POST", `/v1/shops/${shop_id}/expenses`, asSeller);
+    assert.equal(ko.body.error.code, "forbidden");
+    // Le gérant « confirme » la même demande : l'auteur fait partie de la requête, ce n'est pas un rejeu.
+    const byManager = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { ...asSeller, author_phone: MANAGER });
+    assert.equal(byManager.status, 201);
+    assert.equal(byManager.body.duplicate, undefined);
+    // Et une action réussie ne peut pas être reprise par un autre auteur avec le même request_id.
+    const hijack = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { ...asSeller, author_phone: OWNER });
+    assert.equal(hijack.status, 409);
+    assert.equal(hijack.body.error.code, "idempotency_conflict");
+  });
+});

@@ -27,8 +27,8 @@ Toutes sous `/v1`, jeton `Authorization: Bearer …`, en-tête `X-Request-Id` re
 | Appelant | Route | Rôle |
 |---|---|---|
 | Eli | `POST /accounts` | crée compte, boutique, patron, essai |
-| Eli | `GET /members/{phone}` | boutiques et rôle d'un numéro |
-| Eli | `POST /shops/{id}/products` | produit, alias, unité, prix, coût, seuil |
+| Eli | `GET /members/{phone}` | boutiques, rôle et actions permises d'un numéro (`actions`, pour les menus) |
+| Eli | `POST /shops/{id}/products` | produit, alias, unité, prix, coût (exige `author_phone`), seuil |
 | Eli | `POST /shops/{id}/movements` | entrée, sortie, perte, inventaire |
 | Eli | `POST /shops/{id}/movements/{mid}/cancel` | annulation par mouvement inverse |
 | Eli | `POST /shops/{id}/expenses`, `POST /shops/{id}/debts` | dépenses, dettes |
@@ -40,6 +40,8 @@ Toutes sous `/v1`, jeton `Authorization: Bearer …`, en-tête `X-Request-Id` re
 Commerce pousse le planning vers Notify (`PUT /v1/tenants/{account_id}/schedules/{shop_id}`, même jeton que `POST /v1/messages`) après la création d'une boutique, un changement d'heure et l'ajout ou le retrait d'un destinataire, une fois D1 écrit. Un échec chez Notify ne bloque pas l'écriture : il est journalisé `schedule_sync_failed` et le rattrapage le rejoue. Un second rattrapage répond `changed: 0`. Le rattrapage répond `{shops, changed, unchanged, removed, failed, failed_shops, next}`. `removed: true` (Notify a retiré sa ligne) compte à part en `removed` et est journalisé `schedule_sync_removed`. Une réponse 2xx sans `changed` booléen compte comme `failed` (`notify_schedule_not_stored`). Ni l'une ni l'autre n'est jamais comptée `unchanged`, et `failed_shops` liste les boutiques concernées. `GET /v1/shops/{id}/schedule` d'une boutique inconnue répond 404 `{"error":{"code":"shop_not_found",…}}` ; une route inconnue répond 404 `not_found`.
 
 Routes ajoutées hors contrat : voir « Écarts » ci-dessous.
+
+Autorisation : chaque écriture relit le rôle actuel de `author_phone` dans la boutique visée au moment où elle s'exécute. Les `actions` de `GET /members/{phone}` (dérivées de `src/core/roles.ts`, jamais stockées) ne servent qu'à construire les menus et n'accordent rien. Un prix d'achat (`cost`) sans `author_phone` répond 403 `author_required`.
 
 Erreurs : `{"error":{"code","message","details?"}}`. Un rejeu d'une requête déjà traitée répond 200 avec la réponse d'origine et `duplicate:true`, sans écrire ; le même `request_id` avec un autre contenu répond 409 `idempotency_conflict`. Compte en `read_only` ou `dormant` : toute écriture répond 403 `read_only`, les lectures restent permises.
 
