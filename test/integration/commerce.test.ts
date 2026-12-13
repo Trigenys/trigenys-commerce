@@ -855,3 +855,58 @@ async function fetchRaw(h: ReturnType<typeof makeHarness>, method: string, path:
   });
   return handle(new Request(`https://commerce.test${path}`, { method, headers: { authorization: `Bearer ${TOKEN_ELI}` }, body: rawBody }));
 }
+
+describe("historique des ventes", () => {
+  async function day() {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500, cost: 300 });
+    await addProduct(h, shop_id, { name: "Riz", unit: "kg", price: 800, cost: 600 });
+    await h.call("POST", ...mv(shop_id, { request_id: "in", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 50 }, { product: "riz", qty: 50 }] }));
+    const a = await h.call("POST", ...mv(shop_id, { request_id: "s1", type: "out", author_phone: SELLER, items: [{ product: "savon", qty: 3 }] }));
+    await h.call("POST", ...mv(shop_id, { request_id: "s2", type: "out", author_phone: MANAGER, items: [{ product: "riz", qty: 2 }] }));
+    const c = await h.call("POST", ...mv(shop_id, { request_id: "s3", type: "out", author_phone: SELLER, items: [{ product: "riz", qty: 1 }] }));
+    await h.call("POST", `/v1/shops/${shop_id}/movements/${c.body.movement_ids[0]}/cancel`, { request_id: "c3", author_phone: SELLER });
+    const get = (q: string, actor?: string) => h.call("GET", `/v1/shops/${shop_id}/sales?period=day&date=2026-12-09${q}`, undefined, actor ? { actor } : undefined);
+    return { get, saleId: a.body.movement_ids[0] as string };
+  }
+
+  it("le patron voit toutes les ventes, annulées marquées et exclues du total", async () => {
+    const { get, saleId } = await day();
+    const r = await get("", OWNER);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.sales.length, 3, "ni l'entrée de stock ni l'inverse d'annulation");
+    const first = r.body.sales[0];
+    assert.equal(first.movement_id, saleId);
+    assert.equal(first.product, "Savon");
+    assert.equal(first.qty, 3);
+    assert.equal(first.total, 1500);
+    assert.equal(first.seller_phone, SELLER);
+    assert.deepEqual(r.body.sales.map((s: { cancelled: boolean }) => s.cancelled), [false, false, true]);
+    assert.equal(r.body.count, 2);
+    assert.equal(r.body.total, 1500 + 1600);
+  });
+
+  it("filtre par vendeur et par produit", async () => {
+    const { get } = await day();
+    const bySeller = await get(`&seller=${encodeURIComponent(SELLER)}`, OWNER);
+    assert.equal(bySeller.body.sales.length, 2);
+    const byProduct = await get("&product=riz", MANAGER);
+    assert.deepEqual(byProduct.body.sales.map((s: { product: string }) => s.product), ["Riz", "Riz"]);
+  });
+
+  it("le vendeur ne voit que ses ventes ; sans acteur, rien", async () => {
+    const { get } = await day();
+    const own = await get("", SELLER);
+    assert.equal(own.body.sales.length, 2);
+    assert.ok(own.body.sales.every((s: { seller_phone: string }) => s.seller_phone === SELLER));
+    assert.equal((await get(`&seller=${encodeURIComponent(MANAGER)}`, SELLER)).status, 403);
+    assert.equal((await get("")).body.sales.length, 0);
+    assert.equal((await get("", STRANGER)).body.sales.length, 0);
+  });
+
+  it("paramètres invalides : 400", async () => {
+    const { get } = await day();
+    assert.equal((await get("&seller=abc", OWNER)).status, 400);
+  });
+});

@@ -3,7 +3,8 @@ import { composeStockAlert, composeSummary, stockAlertTemplateParams, summaryTem
 import { businessDate, inQuietHours, localTime, periodLabel, periodRange, previousPeriodRange, type Period } from "../core/dates.ts";
 import { DomainError, badRequest, forbidden, notFound } from "../core/errors.ts";
 import { sha256Hex } from "../core/hash.ts";
-import { closestCandidates, maskPhone, nameKey } from "../core/normalize.ts";
+import { closestCandidates, maskPhone, nameKey, normalizePhone } from "../core/normalize.ts";
+import { lineTotal } from "../core/money.ts";
 import { assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
 import { assertQtyFitsUnit, crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
 import { buildFigures, type SummaryFigures } from "../core/summary.ts";
@@ -591,6 +592,64 @@ export class CommerceService {
         view,
         figures: view === "full" ? figures : sellerFigures(figures),
         text: composeSummary(period, date, figures, view),
+      },
+    };
+  }
+
+  /** Sales of a period. Owner and manager see every sale; anyone else only their own (none without an actor). */
+  async listSales(shopId: string, periodRaw: string | null, dateRaw: string | null, sellerRaw: string | null, productRaw: string | null, actorPhone: string | null): Promise<Result> {
+    const shop = await this.loadShop(shopId);
+    const period = v.period(periodRaw);
+    const date = dateRaw ? v.isoDate(dateRaw) : businessDate(this.now(), shop.timezone);
+    const range = periodRange(period, date);
+    const role = await this.readerRole(shopId, actorPhone);
+    let seller = sellerRaw ? normalizePhone(sellerRaw, this.d.config.defaultCountryCode) : null;
+    if (sellerRaw && !seller) throw badRequest("« seller » : numéro de téléphone invalide.", { field: "seller" });
+    if (!canSeeMargins(role)) {
+      if (seller && seller !== actorPhone) throw forbidden("forbidden", "Seuls le patron et le gérant voient les ventes des autres.");
+      seller = actorPhone ?? "";
+    }
+    const [products, movements] = await Promise.all([this.d.store.listProducts(shopId), this.d.store.movementsBetween(shopId, range.from, range.to)]);
+    const byId = new Map(products.map((p) => [p.id, p]));
+    let productIds: Set<string> | null = null;
+    if (productRaw) {
+      const key = nameKey(productRaw);
+      productIds = new Set(products.filter((p) => p.id === productRaw || (key && p.keys.some((k) => k === key || k.includes(key)))).map((p) => p.id));
+    }
+    const cancelled = new Set(movements.filter((m) => m.type === "out" && m.cancels_id).map((m) => m.cancels_id));
+    const sales = movements
+      .filter((m) => m.type === "out" && !m.cancels_id && m.qty < 0)
+      .filter((m) => seller === null || m.author_phone === seller)
+      .filter((m) => productIds === null || productIds.has(m.product_id))
+      .map((m) => {
+        const qty = -m.qty;
+        const p = byId.get(m.product_id);
+        return {
+          movement_id: m.id,
+          occurred_at: m.occurred_at,
+          business_date: m.business_date,
+          product_id: m.product_id,
+          product: p?.name ?? m.product_id,
+          unit: p?.unit ?? null,
+          qty,
+          unit_price: m.unit_price,
+          total: m.unit_price === null ? null : lineTotal(qty, m.unit_price),
+          seller_phone: m.author_phone,
+          cancelled: cancelled.has(m.id),
+        };
+      });
+    const kept = sales.filter((s) => !s.cancelled);
+    return {
+      status: 200,
+      body: {
+        period,
+        date,
+        from: range.from,
+        to: range.to,
+        sales,
+        count: kept.length,
+        total: kept.reduce((t, s) => t + (s.total ?? 0), 0),
+        missing_price: kept.filter((s) => s.total === null).length,
       },
     };
   }

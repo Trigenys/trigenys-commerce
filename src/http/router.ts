@@ -49,6 +49,7 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", pattern: re(`/v1/shops/${ID}/debts`), callers: ELI, run: (s, c) => s.listDebts(c.params[0]!) },
   { method: "GET", pattern: re(`/v1/shops/${ID}/stock`), callers: ELI, run: (s, c) => s.getStock(c.params[0]!, c.query.get("q")) },
   { method: "GET", pattern: re(`/v1/shops/${ID}/summary`), callers: ELI, run: (s, c) => s.getSummary(c.params[0]!, c.query.get("period"), c.query.get("date"), c.actor) },
+  { method: "GET", pattern: re(`/v1/shops/${ID}/sales`), callers: ELI, run: (s, c) => s.listSales(c.params[0]!, c.query.get("period"), c.query.get("date"), c.query.get("seller"), c.query.get("product"), c.actor) },
   { method: "POST", pattern: re("/v1/jobs/summary"), callers: NOTIFY, run: (s, c) => c.body().then((b) => s.runSummaryJob(b)) },
   { method: "GET", pattern: re(`/v1/shops/${ID}/schedule`), callers: NOTIFY, run: (s, c) => s.getSchedule(c.params[0]!) },
   { method: "POST", pattern: re("/v1/jobs/schedules/sync"), callers: NOTIFY, run: (s, c) => s.syncAllSchedules(c.query.get("after"), c.query.get("limit")) },
