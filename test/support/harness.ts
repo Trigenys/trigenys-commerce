@@ -2,7 +2,7 @@ import { CommerceService, DEFAULT_CONFIG, type Config } from "../../src/app/serv
 import { D1Store } from "../../src/adapters/d1-store.ts";
 import { createRouter } from "../../src/http/router.ts";
 import type { Entitlement } from "../../src/core/types.ts";
-import type { ChartSpec, ChartsClient, EntitlementClient, Logger, NotifyClient, NotifyMessage } from "../../src/ports.ts";
+import type { ChartSpec, ChartsClient, EntitlementClient, Logger, NotifyClient, NotifyMessage, PlanGrant } from "../../src/ports.ts";
 import { SqliteD1 } from "./sqlite-d1.ts";
 
 export const TOKEN_ELI = "test-token-eli";
@@ -68,6 +68,14 @@ export class FakeEntitlement implements EntitlementClient {
     if (this.unreachable) throw new Error("réseau");
     this.trials.push({ requestId, accountId });
     this.missing = false;
+  }
+
+  grants: Array<{ accountId: string } & PlanGrant> = [];
+
+  async grant(accountId: string, body: PlanGrant): Promise<void> {
+    if (this.rejectWith !== null) throw Object.assign(new Error(`entitlement -> ${this.rejectWith}`), { status: this.rejectWith });
+    if (this.unreachable) throw new Error("réseau");
+    this.grants.push({ accountId, ...body });
   }
 }
 

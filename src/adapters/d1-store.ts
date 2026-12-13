@@ -1,7 +1,7 @@
 import { DomainError } from "../core/errors.ts";
 import { nameKey } from "../core/normalize.ts";
 import type { DayTotals, DebtBalance, Expense, Member, Movement, Product, ProductSales, Shop } from "../core/types.ts";
-import type { IdempotencyRecord, Membership, Store, WriteOp } from "../ports.ts";
+import type { AdminAudit, IdempotencyRecord, Membership, Store, WriteOp } from "../ports.ts";
 
 /** Minimal slice of the D1 API used here (also implemented by the node:sqlite test shim). */
 export interface D1Stmt {
@@ -55,6 +55,17 @@ export class D1Store implements Store {
     }
   }
 
+  async appendAdminAudit(entry: AdminAudit): Promise<void> {
+    await this.auditStmt(entry).run();
+  }
+
+  private auditStmt(a: AdminAudit): D1Stmt {
+    return this.q(
+      "INSERT INTO admin_audit (at, actor_phone, action, target_account, target_shop, request_id, outcome) VALUES (?,?,?,?,?,?,?)",
+      a.at, a.actor_phone, a.action, a.target_account, a.target_shop, a.request_id, a.outcome,
+    );
+  }
+
   private statementsFor(op: WriteOp): D1Stmt[] {
     switch (op.t) {
       case "account":
@@ -101,6 +112,8 @@ export class D1Store implements Store {
         const e = op.expense;
         return [this.q("INSERT INTO expenses (id, shop_id, amount, label, category, author_phone, occurred_at, business_date) VALUES (?,?,?,?,?,?,?,?)", e.id, e.shop_id, e.amount, e.label, e.category, e.author_phone, e.occurred_at, e.business_date)];
       }
+      case "admin_audit":
+        return [this.auditStmt(op.entry)];
       case "debt": {
         const d = op.entry;
         return [this.q("INSERT INTO debt_entries (id, shop_id, who, who_key, direction, kind, amount, author_phone, created_at, business_date) VALUES (?,?,?,?,?,?,?,?,?,?)", d.id, d.shop_id, d.who, d.who_key, d.direction, d.kind, d.amount, d.author_phone, d.created_at, d.business_date)];

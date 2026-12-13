@@ -38,6 +38,11 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", pattern: re("/v1/accounts"), callers: ELI, run: (s, c) => c.body().then((b) => s.createAccount(b)) },
   { method: "POST", pattern: re(`/v1/accounts/${ID}/shops`), callers: ELI, run: (s, c) => c.body().then((b) => s.createShop(c.params[0]!, b)) },
   { method: "GET", pattern: re(`/v1/members/${ID}`), callers: ELI, run: (s, c) => s.getMemberships(c.params[0]!) },
+  // Superadmin (ADR-0002): each command re-checks author_phone against SUPERADMIN_PHONES.
+  { method: "POST", pattern: re("/v1/admin/accounts"), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCreateAccount(b)) },
+  { method: "POST", pattern: re(`/v1/admin/shops/${ID}/products/import`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminImportProducts(c.params[0]!, b)) },
+  { method: "POST", pattern: re(`/v1/admin/shops/${ID}/members`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminAddMember(c.params[0]!, b)) },
+  { method: "POST", pattern: re(`/v1/admin/accounts/${ID}/plan`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminGrantPlan(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members`), callers: ELI, run: (s, c) => c.body().then((b) => s.addMember(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members/${ID}/name`), callers: ELI, run: (s, c) => c.body().then((b) => s.setMemberName(c.params[0]!, c.params[1]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members/${ID}/remove`), callers: ELI, run: (s, c) => c.body().then((b) => s.removeMember(c.params[0]!, c.params[1]!, b)) },

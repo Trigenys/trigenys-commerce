@@ -5,12 +5,12 @@ import { DomainError, badRequest, forbidden, notFound } from "../core/errors.ts"
 import { sha256Hex } from "../core/hash.ts";
 import { closestCandidates, maskPhone, nameKey, normalizePhone } from "../core/normalize.ts";
 import { lineTotal } from "../core/money.ts";
-import { allowedActions, assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
+import { ADMIN_ACTIONS, allowedActions, assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
 import { assertQtyFitsUnit, crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
 import { figuresFromProjections, type SummaryFigures } from "../core/summary.ts";
 import type { DebtEntry, Entitlement, Expense, Member, Movement, Product, Role, Shop } from "../core/types.ts";
 import * as v from "../core/validation.ts";
-import type { ChartSpec, ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
+import type { AdminAudit, ChartSpec, ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
 
 export interface Config {
   cancelWindowMinutes: number;
@@ -21,6 +21,8 @@ export interface Config {
   entitlementEnabled: boolean;
   /** Behaviour when the entitlement service is unreachable. */
   entitlementFailMode: "open" | "closed";
+  /** Platform Superadmin phones (E.164), from server config only (ADR-0002). */
+  superadminPhones: readonly string[];
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -30,6 +32,7 @@ export const DEFAULT_CONFIG: Config = {
   defaultCountryCode: "237",
   entitlementEnabled: false,
   entitlementFailMode: "open",
+  superadminPhones: [],
 };
 
 export interface Deps {
@@ -177,11 +180,19 @@ export class CommerceService {
     const phone = v.phone({ phone: decodeURIComponent(rawPhone) }, "phone", this.d.config.defaultCountryCode);
     const list = await this.d.store.membershipsOf(phone);
     const first = list[0];
-    if (!first) throw notFound("unknown_member", "Numéro inconnu.");
+    if (!first) {
+      // A Superadmin may own no shop: Eli still needs to know the platform role.
+      if (this.isSuperadmin(phone)) return { status: 200, body: { superadmin: true, admin_actions: ADMIN_ACTIONS, shops: [] } };
+      throw notFound("unknown_member", "Numéro inconnu.");
+    }
     const shops = list.map((m) => ({ ...m, actions: allowedActions(m.role) }));
     return {
       status: 200,
-      body: { account_id: first.account_id, shop_id: first.shop_id, role: first.role, name: first.name, actions: allowedActions(first.role), shops },
+      body: {
+        account_id: first.account_id, shop_id: first.shop_id, role: first.role, name: first.name, actions: allowedActions(first.role), shops,
+        // Fields absent for everyone else: the shape of a non-Superadmin answer does not change.
+        ...(this.isSuperadmin(phone) ? { superadmin: true, admin_actions: ADMIN_ACTIONS } : {}),
+      },
     };
   }
 
@@ -193,33 +204,35 @@ export class CommerceService {
       owner_name: v.optStr(o, "owner_name", 80),
       shop_name: v.str(o, "shop_name", { max: 80 }),
     };
-    return this.idempotent("account", requestId, cmd, async () => {
-      // Deterministic ids: a retried request re-uses the same account for the entitlement call.
-      const seed = await sha256Hex(`account:${requestId}`);
-      const accountId = `acc_${seed.slice(0, 20)}`;
-      const shopId = `shop_${seed.slice(20, 40)}`;
-      const at = this.now().toISOString();
+    return this.idempotent("account", requestId, cmd, () => this.openAccount(requestId, cmd));
+  }
 
-      let trialCreated = false;
-      if (this.d.config.entitlementEnabled) {
-        try {
-          await this.d.entitlement.createTrial(requestId, accountId);
-          trialCreated = true;
-        } catch (e) {
-          this.entitlementFailure(e, "trial_creation_failed", accountId, "Essai impossible à créer pour le moment.");
-        }
+  private async openAccount(requestId: string, cmd: { owner_phone: string; owner_name: string | null; shop_name: string }): Promise<Outcome> {
+    // Deterministic ids: a retried request re-uses the same account for the entitlement call.
+    const seed = await sha256Hex(`account:${requestId}`);
+    const accountId = `acc_${seed.slice(0, 20)}`;
+    const shopId = `shop_${seed.slice(20, 40)}`;
+    const at = this.now().toISOString();
+
+    let trialCreated = false;
+    if (this.d.config.entitlementEnabled) {
+      try {
+        await this.d.entitlement.createTrial(requestId, accountId);
+        trialCreated = true;
+      } catch (e) {
+        this.entitlementFailure(e, "trial_creation_failed", accountId, "Essai impossible à créer pour le moment.");
       }
-      return {
-        status: 201,
-        body: { account_id: accountId, shop_id: shopId, role: "owner", trial_created: trialCreated },
-        ops: [
-          { t: "account", account: { id: accountId, created_at: at } },
-          { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.shop_name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
-          { t: "member", member: { shop_id: shopId, phone: cmd.owner_phone, name: cmd.owner_name, role: "owner", created_at: at, removed_at: null } },
-        ],
-        after: this.scheduleSync(accountId, shopId),
-      };
-    });
+    }
+    return {
+      status: 201,
+      body: { account_id: accountId, shop_id: shopId, role: "owner", trial_created: trialCreated },
+      ops: [
+        { t: "account", account: { id: accountId, created_at: at } },
+        { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.shop_name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
+        { t: "member", member: { shop_id: shopId, phone: cmd.owner_phone, name: cmd.owner_name, role: "owner", created_at: at, removed_at: null } },
+      ],
+      after: this.scheduleSync(accountId, shopId),
+    };
   }
 
   async createShop(accountId: string, raw: unknown): Promise<Result> {
@@ -248,6 +261,136 @@ export class CommerceService {
     });
   }
 
+  // ───────────────────────── Superadmin (ADR-0002) ─────────────────────────
+
+  private isSuperadmin(phone: string | null): boolean {
+    return phone !== null && this.d.config.superadminPhones.includes(phone);
+  }
+
+  /**
+   * Re-checks the platform role on every admin command. A refusal is journaled on its own
+   * (the command writes nothing else) and answered 403; an unreadable author is refused too.
+   */
+  private async adminActor(o: Body, action: string, target: { account?: string; shop?: string }): Promise<string> {
+    let phone: string | null = null;
+    try {
+      phone = this.phone(o, "author_phone");
+    } catch {
+      // Unreadable author: refused below like any other non-Superadmin.
+    }
+    if (this.isSuperadmin(phone)) return phone!;
+    const rid = typeof o["request_id"] === "string" ? o["request_id"].slice(0, 100) : null;
+    await this.d.store.appendAdminAudit(this.auditEntry(phone, action, target, rid, "denied"));
+    this.d.log.warn("admin_denied", { action, actor: phone ? maskPhone(phone) : null });
+    throw forbidden("not_superadmin", "Action réservée au Superadmin de la plateforme.");
+  }
+
+  private auditEntry(actor: string | null, action: string, target: { account?: string; shop?: string }, requestId: string | null, outcome: AdminAudit["outcome"]): AdminAudit {
+    return { at: this.now().toISOString(), actor_phone: actor, action, target_account: target.account ?? null, target_shop: target.shop ?? null, request_id: requestId, outcome };
+  }
+
+  /** Account + first shop + owner for `owner_phone`, exactly like POST /v1/accounts, journaled. */
+  async adminCreateAccount(raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.account.create", {});
+    const requestId = v.requestId(o);
+    const cmd = { owner_phone: this.phone(o, "owner_phone"), owner_name: v.optStr(o, "owner_name", 80), shop_name: v.str(o, "shop_name", { max: 80 }) };
+    return this.idempotent("admin:account", requestId, { ...cmd, author_phone: actor }, async () => {
+      // Own id space: an admin request_id can never collide with a POST /v1/accounts one.
+      const out = await this.openAccount(`admin:${requestId}`, cmd);
+      const target = { account: String(out.body["account_id"]), shop: String(out.body["shop_id"]) };
+      return { ...out, ops: [...out.ops, { t: "admin_audit", entry: this.auditEntry(actor, "admin.account.create", target, requestId, "ok") }] };
+    });
+  }
+
+  /** Adds a manager or a seller; the shop's subscription limits still apply. */
+  async adminAddMember(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.member.add", { shop: shopId });
+    const requestId = v.requestId(o);
+    // The owner comes with the account: the platform role does not hand out ownership.
+    const cmd = { phone: this.phone(o, "phone"), name: v.optStr(o, "name", 80), role: v.oneOf(o, "role", ["manager", "seller"] as const) };
+    return this.idempotent(`admin:member:${shopId}`, requestId, { ...cmd, author_phone: actor }, async () => {
+      const { shop, ent } = await this.writableShop(shopId);
+      const out = await this.memberOutcome(shop, ent, cmd);
+      return { ...out, ops: [...out.ops, { t: "admin_audit", entry: this.auditEntry(actor, "admin.member.add", { account: shop.account_id, shop: shopId }, requestId, "ok") }] };
+    });
+  }
+
+  /** Catalogue import with initial stock: all rows or none, in one batch. */
+  async adminImportProducts(shopId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.products.import", { shop: shopId });
+    const requestId = v.requestId(o);
+    const rows = o["items"];
+    if (!Array.isArray(rows) || rows.length === 0 || rows.length > MAX_IMPORT_ROWS) {
+      throw badRequest(`« items » : 1 à ${MAX_IMPORT_ROWS} lignes attendues.`, { field: "items", max: MAX_IMPORT_ROWS });
+    }
+    const items = rows.map((r, i) => {
+      try {
+        const row = v.asObject(r);
+        const p = productFields(row);
+        const stock = v.optQty(row, "stock") ?? 0;
+        if (stock) assertQtyFitsUnit(p.name, p.unit, stock, "stock");
+        return { ...p, stock };
+      } catch (e) {
+        if (e instanceof DomainError) throw new DomainError(e.code, e.status, `Ligne ${i + 1} : ${e.message}`, { ...e.details, row: i + 1 });
+        throw e;
+      }
+    });
+    return this.idempotent(`admin:import:${shopId}`, requestId, { items, author_phone: actor }, async () => {
+      const { shop } = await this.writableShop(shopId);
+      const known = [...(await this.d.store.listProducts(shopId))];
+      const now = this.now();
+      const at = now.toISOString();
+      const date = businessDate(now, shop.timezone);
+      const batchId = this.d.ids.next("batch");
+      const products: WriteOp[] = [];
+      const movements: WriteOp[] = [];
+      for (const it of items) {
+        // `known` grows with each row: a name repeated inside the file is refused like an existing one.
+        const product = this.newProduct(shopId, it, known);
+        known.push(product);
+        products.push({ t: "product", product });
+        if (it.stock > 0) {
+          movements.push({ t: "movement", movement: {
+            id: this.d.ids.next("mov"), shop_id: shopId, product_id: product.id, type: "in", qty: it.stock,
+            unit_price: product.cost, unit_cost: product.cost, author_phone: actor, source: "admin_import",
+            occurred_at: at, business_date: date, batch_id: batchId, cancels_id: null, customer: null, created_at: at,
+          } });
+        }
+      }
+      const audit: WriteOp = { t: "admin_audit", entry: this.auditEntry(actor, "admin.products.import", { account: shop.account_id, shop: shopId }, requestId, "ok") };
+      return {
+        status: 201,
+        body: { imported: items.length, stocked: movements.length, products: products.map((p) => p.t === "product" && publicProduct(p.product)) },
+        ops: [...products, ...movements, audit],
+      };
+    });
+  }
+
+  /** Paid-plan validation without payment, delegated to Abonnement (idempotent there on request_id). */
+  async adminGrantPlan(accountId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.plan.grant", { account: accountId });
+    const requestId = v.requestId(o);
+    const months = o["months"];
+    if (typeof months !== "number" || !Number.isInteger(months) || months < 1 || months > 36) {
+      throw badRequest("« months » : entier de 1 à 36 attendu.", { field: "months" });
+    }
+    const cmd = { plan: v.str(o, "plan", { max: 40 }), months, reason: v.str(o, "reason", { max: 200 }) };
+    return this.idempotent(`admin:plan:${accountId}`, requestId, { ...cmd, author_phone: actor }, async () => {
+      if (!this.d.config.entitlementEnabled) throw new DomainError("entitlement_unavailable", 503, "Service Abonnement non configuré.");
+      if ((await this.d.store.countShops(accountId)) === 0) throw notFound("unknown_account", "Compte introuvable.");
+      await this.d.entitlement.grant(accountId, { request_id: requestId, ...cmd, granted_by: actor });
+      return {
+        status: 200,
+        body: { account_id: accountId, plan: cmd.plan, months: cmd.months, granted: true },
+        ops: [{ t: "admin_audit", entry: this.auditEntry(actor, "admin.plan.grant", { account: accountId }, requestId, "ok") }],
+      };
+    });
+  }
+
   // ───────────────────────── membres ─────────────────────────
 
   async addMember(shopId: string, raw: unknown): Promise<Result> {
@@ -263,16 +406,22 @@ export class CommerceService {
       const { shop, ent } = await this.writableShop(shopId);
       const actor = await this.requireMember(shopId, cmd.author_phone);
       assertCan(canManageMember(actor.role, cmd.role), "Vous ne pouvez pas ajouter ce rôle.");
-      const existing = await this.d.store.getMember(shopId, cmd.phone);
-      if (existing && !existing.removed_at) throw new DomainError("member_exists", 409, "Ce numéro est déjà membre.");
-      if (ent) {
-        const active = (await this.d.store.listMembers(shopId)).filter((m) => !m.removed_at).length;
-        if (active >= ent.features.members_max) throw forbidden("limit_reached", "Nombre maximum de membres atteint pour votre formule.");
-      }
-      const member: Member = { shop_id: shopId, phone: cmd.phone, name: cmd.name, role: cmd.role, created_at: this.now().toISOString(), removed_at: null };
-      const after = receivesReports(member.role) ? this.scheduleSync(shop.account_id, shopId) : undefined;
-      return { status: 201, body: { member: publicMember(member) }, ops: [{ t: "member", member }], ...(after ? { after } : {}) };
+      return this.memberOutcome(shop, ent, cmd);
     });
+  }
+
+  /** Adds a member once the author is cleared; subscription limits always apply. */
+  private async memberOutcome(shop: Shop, ent: Entitlement | null, cmd: { phone: string; name: string | null; role: Role }): Promise<Outcome> {
+    const shopId = shop.id;
+    const existing = await this.d.store.getMember(shopId, cmd.phone);
+    if (existing && !existing.removed_at) throw new DomainError("member_exists", 409, "Ce numéro est déjà membre.");
+    if (ent) {
+      const active = (await this.d.store.listMembers(shopId)).filter((m) => !m.removed_at).length;
+      if (active >= ent.features.members_max) throw forbidden("limit_reached", "Nombre maximum de membres atteint pour votre formule.");
+    }
+    const member: Member = { shop_id: shopId, phone: cmd.phone, name: cmd.name, role: cmd.role, created_at: this.now().toISOString(), removed_at: null };
+    const after = receivesReports(member.role) ? this.scheduleSync(shop.account_id, shopId) : undefined;
+    return { status: 201, body: { member: publicMember(member) }, ops: [{ t: "member", member }], ...(after ? { after } : {}) };
   }
 
   async removeMember(shopId: string, rawPhone: string, raw: unknown): Promise<Result> {
@@ -336,16 +485,7 @@ export class CommerceService {
   async createProduct(shopId: string, raw: unknown): Promise<Result> {
     const o = v.asObject(raw);
     const requestId = v.requestId(o);
-    const cmd = {
-      name: v.str(o, "name", { max: 80 }),
-      aliases: v.stringList(o, "aliases"),
-      unit: v.str(o, "unit", { max: 20 }),
-      price: v.optXaf(o, "price"),
-      cost: v.optXaf(o, "cost"),
-      threshold: v.optQty(o, "threshold"),
-      author_phone: v.optPhone(o, "author_phone", this.d.config.defaultCountryCode),
-    };
-    if (cmd.threshold !== null) assertQtyFitsUnit(cmd.name, cmd.unit, cmd.threshold, "threshold");
+    const cmd = { ...productFields(o), author_phone: v.optPhone(o, "author_phone", this.d.config.defaultCountryCode) };
     return this.idempotent(`product:${shopId}`, requestId, cmd, async () => {
       await this.writableShop(shopId);
       // Fail closed: a purchase cost with no known author cannot be checked, so it is refused.
@@ -354,27 +494,31 @@ export class CommerceService {
         const actor = await this.requireMember(shopId, cmd.author_phone);
         if (cmd.cost !== null) assertCan(canSetCost(actor.role), "Le prix d'achat est réservé au patron et aux gérants.");
       }
-      const existing = await this.d.store.listProducts(shopId);
-      const keys = [...new Set([cmd.name, ...cmd.aliases].map(nameKey).filter(Boolean))];
-      const clash = existing.find((p) => p.keys.some((k) => keys.includes(k)));
-      if (clash) {
-        throw new DomainError("duplicate_product", 409, `« ${clash.name} » existe déjà.`, { product_id: clash.id });
-      }
-      const product: Product = {
-        id: this.d.ids.next("prd"),
-        shop_id: shopId,
-        name: cmd.name,
-        name_key: nameKey(cmd.name),
-        unit: cmd.unit,
-        price: cmd.price,
-        cost: cmd.cost,
-        threshold: cmd.threshold,
-        keys,
-        aliases: cmd.aliases,
-        created_at: this.now().toISOString(),
-      };
+      const product = this.newProduct(shopId, cmd, await this.d.store.listProducts(shopId));
       return { status: 201, body: { product: publicProduct(product) }, ops: [{ t: "product", product }] };
     });
+  }
+
+  /** Builds a product; refused (409) when one of its names is already taken in `existing`. */
+  private newProduct(shopId: string, cmd: ProductCmd, existing: readonly Product[]): Product {
+    const keys = [...new Set([cmd.name, ...cmd.aliases].map(nameKey).filter(Boolean))];
+    const clash = existing.find((p) => p.keys.some((k) => keys.includes(k)));
+    if (clash) {
+      throw new DomainError("duplicate_product", 409, `« ${clash.name} » existe déjà.`, { product_id: clash.id });
+    }
+    return {
+      id: this.d.ids.next("prd"),
+      shop_id: shopId,
+      name: cmd.name,
+      name_key: nameKey(cmd.name),
+      unit: cmd.unit,
+      price: cmd.price,
+      cost: cmd.cost,
+      threshold: cmd.threshold,
+      keys,
+      aliases: cmd.aliases,
+      created_at: this.now().toISOString(),
+    };
   }
 
   // ───────────────────────── mouvements ─────────────────────────
@@ -869,4 +1013,22 @@ function publicMember(m: Member) {
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+type ProductCmd = ReturnType<typeof productFields>;
+
+/** Bound of one admin import: keeps the batch well under the body (64 KiB) and D1 batch limits. */
+export const MAX_IMPORT_ROWS = 200;
+
+function productFields(o: Body) {
+  const p = {
+    name: v.str(o, "name", { max: 80 }),
+    aliases: v.stringList(o, "aliases"),
+    unit: v.str(o, "unit", { max: 20 }),
+    price: v.optXaf(o, "price"),
+    cost: v.optXaf(o, "cost"),
+    threshold: v.optQty(o, "threshold"),
+  };
+  if (p.threshold !== null) assertQtyFitsUnit(p.name, p.unit, p.threshold, "threshold");
+  return p;
 }

@@ -23,7 +23,19 @@ export type WriteOp =
   | { t: "product"; product: Product }
   | { t: "movement"; movement: Movement }
   | { t: "expense"; expense: Expense }
-  | { t: "debt"; entry: DebtEntry };
+  | { t: "debt"; entry: DebtEntry }
+  | { t: "admin_audit"; entry: AdminAudit };
+
+/** One line of the append-only Superadmin journal. */
+export interface AdminAudit {
+  at: string;
+  actor_phone: string | null;
+  action: string;
+  target_account: string | null;
+  target_shop: string | null;
+  request_id: string | null;
+  outcome: "ok" | "denied";
+}
 
 export interface IdempotencyRecord {
   scope: string;
@@ -71,6 +83,9 @@ export interface Store {
   /** Inserts the (product, date) alert marker. True if it was newly inserted. */
   claimAlert(productId: string, date: string): Promise<boolean>;
   releaseAlert(productId: string, date: string): Promise<void>;
+
+  /** Journals a refused admin call on its own (nothing else is written). */
+  appendAdminAudit(entry: AdminAudit): Promise<void>;
 }
 
 export interface NotifyMessage {
@@ -92,6 +107,16 @@ export interface EntitlementClient {
   /** null: the account has no subscription yet (404), as opposed to the service being unavailable (throws). */
   get(accountId: string): Promise<Entitlement | null>;
   createTrial(requestId: string, accountId: string): Promise<void>;
+  /** Grants a plan without payment (Superadmin). Idempotent on request_id on the Entitlement side. */
+  grant(accountId: string, body: PlanGrant): Promise<void>;
+}
+
+export interface PlanGrant {
+  request_id: string;
+  plan: string;
+  months: number;
+  granted_by: string;
+  reason: string;
 }
 
 export interface ChartSpec {

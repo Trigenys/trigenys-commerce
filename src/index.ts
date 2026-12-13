@@ -15,6 +15,8 @@ export interface Env {
   QUIET_END?: string;
   DEFAULT_COUNTRY_CODE?: string;
   ENTITLEMENT_FAIL_MODE?: string;
+  /** Superadmin E.164 phones, comma-separated (ADR-0002). Empty: nobody. */
+  SUPERADMIN_PHONES?: string;
   // Secrets (wrangler secret put)
   TOKEN_ELI?: string;
   TOKEN_NOTIFY?: string;
@@ -36,6 +38,8 @@ export function configFrom(env: Env): Config {
     defaultCountryCode: env.DEFAULT_COUNTRY_CODE || DEFAULT_CONFIG.defaultCountryCode,
     entitlementEnabled: Boolean(env.ENTITLEMENT_URL && env.ENTITLEMENT_TOKEN),
     entitlementFailMode: env.ENTITLEMENT_FAIL_MODE === "closed" ? "closed" : "open",
+    // Strict E.164 only: a malformed entry grants nothing.
+    superadminPhones: (env.SUPERADMIN_PHONES ?? "").split(",").map((p) => p.trim()).filter((p) => /^\+\d{8,15}$/.test(p)),
   };
 }
 
@@ -62,7 +66,7 @@ export function buildService(env: Env, ctx: Ctx | null): CommerceService {
     : { send: notConfigured, syncSchedule: notConfigured };
   const entitlement: EntitlementClient = env.ENTITLEMENT_URL && env.ENTITLEMENT_TOKEN
     ? new HttpEntitlementClient({ baseUrl: env.ENTITLEMENT_URL, token: env.ENTITLEMENT_TOKEN })
-    : { get: () => Promise.reject(new Error("entitlement non configuré")), createTrial: () => Promise.reject(new Error("entitlement non configuré")) };
+    : { get: () => Promise.reject(new Error("entitlement non configuré")), createTrial: () => Promise.reject(new Error("entitlement non configuré")), grant: () => Promise.reject(new Error("entitlement non configuré")) };
   const charts: ChartsClient | null = env.CHARTS_URL && env.CHARTS_TOKEN
     ? new HttpChartsClient({ baseUrl: env.CHARTS_URL, token: env.CHARTS_TOKEN })
     : null;
