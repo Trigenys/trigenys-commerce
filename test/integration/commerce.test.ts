@@ -908,7 +908,7 @@ describe("historique des ventes", () => {
     await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500, cost: 300 });
     await addProduct(h, shop_id, { name: "Riz", unit: "kg", price: 800, cost: 600 });
     await h.call("POST", ...mv(shop_id, { request_id: "in", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 50 }, { product: "riz", qty: 50 }] }));
-    const a = await h.call("POST", ...mv(shop_id, { request_id: "s1", type: "out", author_phone: SELLER, items: [{ product: "savon", qty: 3 }] }));
+    const a = await h.call("POST", ...mv(shop_id, { request_id: "s1", type: "out", author_phone: SELLER, customer: "Awa", items: [{ product: "savon", qty: 3 }] }));
     await h.call("POST", ...mv(shop_id, { request_id: "s2", type: "out", author_phone: MANAGER, items: [{ product: "riz", qty: 2 }] }));
     const c = await h.call("POST", ...mv(shop_id, { request_id: "s3", type: "out", author_phone: SELLER, items: [{ product: "riz", qty: 1 }] }));
     await h.call("POST", `/v1/shops/${shop_id}/movements/${c.body.movement_ids[0]}/cancel`, { request_id: "c3", author_phone: SELLER });
@@ -927,6 +927,7 @@ describe("historique des ventes", () => {
     assert.equal(first.qty, 3);
     assert.equal(first.total, 1500);
     assert.equal(first.seller_phone, SELLER);
+    assert.deepEqual(r.body.sales.map((s: { customer: string | null }) => s.customer), ["Awa", null, null], "client conservé, null sans client");
     assert.deepEqual(r.body.sales.map((s: { cancelled: boolean }) => s.cancelled), [false, false, true]);
     assert.equal(r.body.count, 2);
     assert.equal(r.body.total, 1500 + 1600);

@@ -658,6 +658,7 @@ export class CommerceService {
           unit_price: m.unit_price,
           total: m.unit_price === null ? null : lineTotal(qty, m.unit_price),
           seller_phone: m.author_phone,
+          customer: m.customer,
           cancelled: cancelled.has(m.id),
         };
       });
