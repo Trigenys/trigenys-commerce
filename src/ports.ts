@@ -7,6 +7,7 @@ import type {
   Expense,
   Member,
   Movement,
+  OnboardingDraft,
   Product,
   ProductSales,
   Shop,
@@ -24,7 +25,10 @@ export type WriteOp =
   | { t: "movement"; movement: Movement }
   | { t: "expense"; expense: Expense }
   | { t: "debt"; entry: DebtEntry }
-  | { t: "admin_audit"; entry: AdminAudit };
+  | { t: "admin_audit"; entry: AdminAudit }
+  /** Insert, or full update of a draft (its version must be the previous one + 1). */
+  | { t: "draft"; draft: OnboardingDraft; insert: boolean }
+  | { t: "draft_welcome"; draft_id: string; at: string };
 
 /** One line of the append-only Superadmin journal. */
 export interface AdminAudit {
@@ -33,6 +37,7 @@ export interface AdminAudit {
   action: string;
   target_account: string | null;
   target_shop: string | null;
+  target_draft: string | null;
   request_id: string | null;
   outcome: "ok" | "denied";
 }
@@ -84,7 +89,11 @@ export interface Store {
   claimAlert(productId: string, date: string): Promise<boolean>;
   releaseAlert(productId: string, date: string): Promise<void>;
 
-  /** Journals a refused admin call on its own (nothing else is written). */
+  getDraft(draftId: string): Promise<OnboardingDraft | null>;
+  /** Open drafts (status draft), newest first. */
+  listOpenDrafts(limit: number): Promise<OnboardingDraft[]>;
+
+  /** Journals an admin call on its own (a refusal, or a read: nothing else is written). */
   appendAdminAudit(entry: AdminAudit): Promise<void>;
 }
 

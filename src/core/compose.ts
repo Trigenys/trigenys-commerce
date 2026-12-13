@@ -102,3 +102,12 @@ export function countEmojis(text: string): number {
   for (const e of ALLOWED_EMOJIS) n += text.split(e).length - 1;
   return n;
 }
+
+/** Welcome sent once to the owner of a shop registered by the Superadmin (ADR-0002, drafts). */
+export function composeWelcome(shopName: string, ownerName: string | null): string {
+  return [
+    ownerName ? `Bonjour ${ownerName},` : "Bonjour,",
+    `votre boutique « ${shopName} » est enregistrée.`,
+    "Pour commencer, répondez simplement à ce message : vos ventes, achats et dépenses se notent ici.",
+  ].join("\n");
+}

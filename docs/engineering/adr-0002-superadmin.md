@@ -10,18 +10,18 @@ Le propriétaire de la plateforme doit pouvoir, depuis WhatsApp (Eli), ouvrir un
 ## 2. Décision
 
 1. **Qui** : la variable wrangler `SUPERADMIN_PHONES` (liste E.164 séparée par des virgules). Ce n'est pas un secret. Aucune route ne l'écrit, aucune commande WhatsApp ne l'accorde, la changer exige un déploiement. Une entrée mal formée n'accorde rien ; une liste vide signifie « personne » (valeur par défaut dans `wrangler.jsonc`).
-2. **Routes** `POST /v1/admin/*`, appelant `eli` seulement :
+2. **Routes** `/v1/admin/*`, appelant `eli` seulement (détail des brouillons : « Additif : brouillons ») :
 
    | Route | Action | Réutilise |
    |---|---|---|
-   | `/v1/admin/accounts` | compte + première boutique pour `owner_phone` | création de compte (essai, planning) |
-   | `/v1/admin/shops/{id}/products/import` | `items[]` (≤ 200) : produits + stock initial | règles de création de produit (doublons, unités) |
-   | `/v1/admin/shops/{id}/members` | ajoute un `manager` ou un `seller` | ajout de membre (doublon, limite de formule, boutique en lecture seule) |
-   | `/v1/admin/accounts/{id}/plan` | `plan`, `months` (1–36), `reason` | Abonnement `POST /v1/entitlements/{id}/grant` |
+   | `/v1/admin/drafts` (+ `/{id}`, `/lines`, `/cancel`) | brouillon d'inscription : patron, boutique, lignes (≤ 200) | rien n'est créé avant le commit |
+   | `/v1/admin/drafts/{id}/commit` | compte, boutique, membres, produits, historique, stock d'ouverture en un lot | création de compte (essai, planning), règles produit et membre |
+   | `/v1/admin/drafts/{id}/welcome` (+ `/send`) | aperçu puis envoi unique du message de bienvenue | Notify |
+   | `/v1/admin/accounts/{id}/plan` | `plan`, `months` (1–24), `reason` | Abonnement `POST /v1/entitlements/{id}/grant` |
 
-   Chaque commande revérifie `author_phone` contre la liste : sinon **403 `not_superadmin`**. Les règles owner / manager / seller ne changent pas ; le Superadmin ne contourne ni les limites de formule ni l'état de la boutique, et ne donne jamais le rôle de patron.
+   Chaque commande revérifie `author_phone` (corps des écritures, en-tête `X-Author-Phone` des lectures) contre la liste : sinon **403 `not_superadmin`**. Les règles owner / manager / seller ne changent pas ; le Superadmin ne contourne ni les limites de formule ni l'état de la boutique, et ne donne jamais le rôle de patron.
 3. **Idempotence** : chaque commande passe par le registre d'idempotence existant, avec sa propre portée (`admin:*`). Même `request_id` et même commande : 200 `duplicate`, zéro écriture ; commande différente : 409.
-4. **Import** : tout ou rien. Lignes validées avant toute lecture ; un doublon (déjà en base ou dans le fichier) refuse l'ensemble. Le stock initial s'écrit comme des mouvements `in` (source `admin_import`, un seul `batch_id`) : les triggers de `0003` tiennent les projections, rien ne les écrit directement.
+4. **Import** : tout ou rien, par le commit d'un brouillon (les routes d'import par morceaux sont retirées). L'historique s'écrit à ses dates d'origine (`source = onboarding`, `batch_id` = id du brouillon), puis un mouvement `adjust` par produit amène le stock au stock déclaré : les triggers de `0003` tiennent les projections, rien ne les écrit directement.
 5. **Formule** : Commerce envoie `{request_id, plan, months, granted_by, reason}` ; Abonnement fixe `payment_ref = manual:<request_id>` et dédoublonne sur `request_id`. Nouveau scope `grant` pour l'appelant `commerce`, même jeton qu'aujourd'hui. Si Abonnement est injoignable, la commande échoue (aucune validation supposée) et peut être rejouée.
 6. **Journal** : table `admin_audit` en ajout seul (triggers qui refusent `UPDATE` et `DELETE`), écrite **dans le même lot D1** que l'action. Un refus 403 est journalisé seul (`outcome = denied`).
 7. **Lecture** : `GET /v1/members/{phone}` ajoute `superadmin: true` et `admin_actions` seulement pour un numéro listé ; un numéro listé sans boutique reçoit `{superadmin, admin_actions, shops: []}` au lieu de 404. La réponse des autres numéros ne change pas.
@@ -35,3 +35,14 @@ Le propriétaire de la plateforme doit pouvoir, depuis WhatsApp (Eli), ouvrir un
 ## 4. Hors périmètre
 
 Accès admin permanent hors de la liste de config, modification de WAHA, nouveau service ou conteneur, suppression de compte ou de membre par le Superadmin.
+
+## Additif : brouillons
+
+- **Pourquoi** : l'inscription assistée se fait en plusieurs messages. Créer compte, membres puis produits pièce à pièce laissait des boutiques à moitié faites. Le brouillon (`onboarding_drafts`, migration `0005`) garde les lignes ; rien n'existe côté boutique avant le commit.
+- **Lignes** : `product`, `sale`, `purchase`, `expense`, `debt`, `member`. Les opérations `add` / `set` / `remove` (1 à 50 par appel) portent la `version` lue. Une version périmée donne 409 `version_conflict`, et un trigger la refuse aussi en cas de course. Le brouillon compte au plus 200 lignes, sinon 400 `too_many_lines`.
+- **Dates** : pas dans le futur (`date_in_future`), ni plus anciennes que `IMPORT_MAX_AGE_MONTHS` (24 par défaut, `date_too_old`). Le jour de référence est celui de Douala.
+- **Récapitulatif** : totaux par mois (`sales`, `purchases`, `expenses` hors salaires, `salaries`), dettes, et `problems` (produit inconnu, doublon de produit, quantité fractionnaire, membre en double). Un brouillon avec des problèmes ne se valide pas (400 `draft_invalid`).
+- **Commit** : un seul lot D1, qui contient compte, boutique, patron, membres, produits, historique, ajustements, brouillon `committed` et journal. Le lot ne déclenche ni alerte ni message ; seuls l'essai et le planning suivent, comme `POST /v1/accounts`. Après le commit, l'API rapports retrouve mois par mois ventes, achats et dépenses (= `expenses + salaries`). Le jour du commit reste à zéro : un `adjust` ne compte ni en ventes ni en achats.
+- **Borne de lot** : un brouillon de 200 produits stockés produit environ 600 instructions. La limite D1 « requêtes par invocation » (50 en Free, 1000 en Paid) compte un `batch()` comme **une** requête (developers.cloudflare.com/d1/platform/limits, « Batch limits »). Restent les limites par instruction : 100 Ko de SQL et 100 paramètres liés, toutes deux respectées.
+- **Bienvenue** : le texte s'affiche avant l'envoi. L'envoi n'est possible qu'après le commit, une seule fois (`welcome_already_sent`, aussi garanti par un trigger). Si Notify échoue, la réponse est 502 `notify_failed` et l'envoi peut être rejoué.
+- **Colonnes `source`** : ajoutées à `expenses` et `debt_entries`, nullables. Les écritures courantes ne les renseignent pas, ce qui les garde compatibles avec un schéma pas encore migré.

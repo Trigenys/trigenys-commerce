@@ -65,6 +65,17 @@ export function addDays(date: string, days: number): string {
   return fmt(d);
 }
 
+/** `date` moved by whole months, the day clamped to the target month (2026-03-31 - 1 month = 2026-02-28). */
+export function addMonths(date: string, months: number): string {
+  const d = toUtc(date);
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, last));
+  return fmt(d);
+}
+
 /** Range of the period that contains `date` (weeks start on Monday). */
 export function periodRange(period: Period, date: string): DateRange {
   const d = toUtc(date);

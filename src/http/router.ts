@@ -20,6 +20,8 @@ interface Ctx {
   query: URLSearchParams;
   body: () => Promise<unknown>;
   actor: string | null;
+  /** Superadmin reads: X-Author-Phone, checked like author_phone in a write body. */
+  author: string | null;
 }
 
 interface Route {
@@ -39,9 +41,14 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", pattern: re(`/v1/accounts/${ID}/shops`), callers: ELI, run: (s, c) => c.body().then((b) => s.createShop(c.params[0]!, b)) },
   { method: "GET", pattern: re(`/v1/members/${ID}`), callers: ELI, run: (s, c) => s.getMemberships(c.params[0]!) },
   // Superadmin (ADR-0002): each command re-checks author_phone against SUPERADMIN_PHONES.
-  { method: "POST", pattern: re("/v1/admin/accounts"), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCreateAccount(b)) },
-  { method: "POST", pattern: re(`/v1/admin/shops/${ID}/products/import`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminImportProducts(c.params[0]!, b)) },
-  { method: "POST", pattern: re(`/v1/admin/shops/${ID}/members`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminAddMember(c.params[0]!, b)) },
+  { method: "POST", pattern: re("/v1/admin/drafts"), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCreateDraft(b)) },
+  { method: "GET", pattern: re("/v1/admin/drafts"), callers: ELI, run: (s, c) => s.adminListDrafts(c.author) },
+  { method: "GET", pattern: re(`/v1/admin/drafts/${ID}`), callers: ELI, run: (s, c) => s.adminGetDraft(c.params[0]!, c.author) },
+  { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/lines`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminDraftLines(c.params[0]!, b)) },
+  { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/cancel`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCancelDraft(c.params[0]!, b)) },
+  { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/commit`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCommitDraft(c.params[0]!, b)) },
+  { method: "GET", pattern: re(`/v1/admin/drafts/${ID}/welcome`), callers: ELI, run: (s, c) => s.adminWelcomePreview(c.params[0]!, c.author) },
+  { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/welcome/send`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminWelcomeSend(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/admin/accounts/${ID}/plan`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminGrantPlan(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members`), callers: ELI, run: (s, c) => c.body().then((b) => s.addMember(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members/${ID}/name`), callers: ELI, run: (s, c) => c.body().then((b) => s.setMemberName(c.params[0]!, c.params[1]!, b)) },
@@ -102,6 +109,7 @@ async function dispatch(o: RouterOptions, req: Request, url: URL): Promise<Respo
     params,
     query: url.searchParams,
     actor: actorRaw ? normalizePhone(actorRaw, o.defaultCountryCode) : null,
+    author: clean(req.headers.get("x-author-phone")),
     body: () => readJson(req),
   };
   const out = await hit.r.run(o.service, ctx);

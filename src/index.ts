@@ -17,6 +17,7 @@ export interface Env {
   ENTITLEMENT_FAIL_MODE?: string;
   /** Superadmin E.164 phones, comma-separated (ADR-0002). Empty: nobody. */
   SUPERADMIN_PHONES?: string;
+  IMPORT_MAX_AGE_MONTHS?: string;
   // Secrets (wrangler secret put)
   TOKEN_ELI?: string;
   TOKEN_NOTIFY?: string;
@@ -31,6 +32,7 @@ interface Ctx {
 
 export function configFrom(env: Env): Config {
   const minutes = Number(env.CANCEL_WINDOW_MINUTES);
+  const maxAge = Number(env.IMPORT_MAX_AGE_MONTHS);
   return {
     cancelWindowMinutes: Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_CONFIG.cancelWindowMinutes,
     quietStart: env.QUIET_START || DEFAULT_CONFIG.quietStart,
@@ -40,6 +42,7 @@ export function configFrom(env: Env): Config {
     entitlementFailMode: env.ENTITLEMENT_FAIL_MODE === "closed" ? "closed" : "open",
     // Strict E.164 only: a malformed entry grants nothing.
     superadminPhones: (env.SUPERADMIN_PHONES ?? "").split(",").map((p) => p.trim()).filter((p) => /^\+\d{8,15}$/.test(p)),
+    importMaxAgeMonths: Number.isInteger(maxAge) && maxAge > 0 ? maxAge : DEFAULT_CONFIG.importMaxAgeMonths,
   };
 }
 

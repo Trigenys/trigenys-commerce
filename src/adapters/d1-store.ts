@@ -1,6 +1,6 @@
 import { DomainError } from "../core/errors.ts";
 import { nameKey } from "../core/normalize.ts";
-import type { DayTotals, DebtBalance, Expense, Member, Movement, Product, ProductSales, Shop } from "../core/types.ts";
+import type { DayTotals, DebtBalance, DraftLine, Expense, Member, Movement, OnboardingDraft, Product, ProductSales, Shop } from "../core/types.ts";
 import type { AdminAudit, IdempotencyRecord, Membership, Store, WriteOp } from "../ports.ts";
 
 /** Minimal slice of the D1 API used here (also implemented by the node:sqlite test shim). */
@@ -48,6 +48,12 @@ export class D1Store implements Store {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (/idempotency/i.test(msg) && /UNIQUE|PRIMARY KEY/i.test(msg)) return "conflict";
+      if (/onboarding_drafts version_conflict/.test(msg)) {
+        throw new DomainError("version_conflict", 409, "Le brouillon a changé entre-temps : relisez le récapitulatif.");
+      }
+      if (/onboarding_drafts welcome_already_sent/.test(msg)) {
+        throw new DomainError("welcome_already_sent", 409, "Le message de bienvenue a déjà été envoyé.");
+      }
       if (/cancels/i.test(msg) && /UNIQUE/i.test(msg)) {
         throw new DomainError("already_cancelled", 409, "Ce mouvement est déjà annulé.");
       }
@@ -61,8 +67,8 @@ export class D1Store implements Store {
 
   private auditStmt(a: AdminAudit): D1Stmt {
     return this.q(
-      "INSERT INTO admin_audit (at, actor_phone, action, target_account, target_shop, request_id, outcome) VALUES (?,?,?,?,?,?,?)",
-      a.at, a.actor_phone, a.action, a.target_account, a.target_shop, a.request_id, a.outcome,
+      "INSERT INTO admin_audit (at, actor_phone, action, target_account, target_shop, target_draft, request_id, outcome) VALUES (?,?,?,?,?,?,?,?)",
+      a.at, a.actor_phone, a.action, a.target_account, a.target_shop, a.target_draft, a.request_id, a.outcome,
     );
   }
 
@@ -110,14 +116,38 @@ export class D1Store implements Store {
       }
       case "expense": {
         const e = op.expense;
-        return [this.q("INSERT INTO expenses (id, shop_id, amount, label, category, author_phone, occurred_at, business_date) VALUES (?,?,?,?,?,?,?,?)", e.id, e.shop_id, e.amount, e.label, e.category, e.author_phone, e.occurred_at, e.business_date)];
+        // `source` (0005) is written only when set: day-to-day writes keep working on a schema not yet migrated.
+        const cols = "id, shop_id, amount, label, category, author_phone, occurred_at, business_date";
+        const vals = [e.id, e.shop_id, e.amount, e.label, e.category, e.author_phone, e.occurred_at, e.business_date];
+        return [e.source
+          ? this.q(`INSERT INTO expenses (${cols}, source) VALUES (?,?,?,?,?,?,?,?,?)`, ...vals, e.source)
+          : this.q(`INSERT INTO expenses (${cols}) VALUES (?,?,?,?,?,?,?,?)`, ...vals)];
       }
       case "admin_audit":
         return [this.auditStmt(op.entry)];
       case "debt": {
         const d = op.entry;
-        return [this.q("INSERT INTO debt_entries (id, shop_id, who, who_key, direction, kind, amount, author_phone, created_at, business_date) VALUES (?,?,?,?,?,?,?,?,?,?)", d.id, d.shop_id, d.who, d.who_key, d.direction, d.kind, d.amount, d.author_phone, d.created_at, d.business_date)];
+        const cols = "id, shop_id, who, who_key, direction, kind, amount, author_phone, created_at, business_date";
+        const vals = [d.id, d.shop_id, d.who, d.who_key, d.direction, d.kind, d.amount, d.author_phone, d.created_at, d.business_date];
+        return [d.source
+          ? this.q(`INSERT INTO debt_entries (${cols}, source) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, ...vals, d.source)
+          : this.q(`INSERT INTO debt_entries (${cols}) VALUES (?,?,?,?,?,?,?,?,?,?)`, ...vals)];
       }
+      case "draft": {
+        const x = op.draft;
+        const lines = JSON.stringify(x.lines);
+        return op.insert
+          ? [this.q(
+              "INSERT INTO onboarding_drafts (id, created_by, owner_phone, owner_name, shop_name, lines, next_line, status, version, account_id, shop_id, committed_at, welcome_sent_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              x.id, x.created_by, x.owner_phone, x.owner_name, x.shop_name, lines, x.next_line, x.status, x.version, x.account_id, x.shop_id, x.committed_at, x.welcome_sent_at, x.created_at, x.updated_at,
+            )]
+          : [this.q(
+              "UPDATE onboarding_drafts SET lines = ?, next_line = ?, status = ?, version = ?, account_id = ?, shop_id = ?, committed_at = ?, updated_at = ? WHERE id = ?",
+              lines, x.next_line, x.status, x.version, x.account_id, x.shop_id, x.committed_at, x.updated_at, x.id,
+            )];
+      }
+      case "draft_welcome":
+        return [this.q("UPDATE onboarding_drafts SET welcome_sent_at = ? WHERE id = ?", op.at, op.draft_id)];
     }
   }
 
@@ -126,6 +156,16 @@ export class D1Store implements Store {
   async getIdempotency(scope: string, requestId: string): Promise<IdempotencyRecord | null> {
     const r = await this.q("SELECT * FROM idempotency WHERE scope = ? AND request_id = ?", scope, requestId).first<Row>();
     return r ? { scope: s(r.scope), request_id: s(r.request_id), request_hash: s(r.request_hash), status: n(r.status), response: s(r.response), created_at: s(r.created_at) } : null;
+  }
+
+  async getDraft(draftId: string): Promise<OnboardingDraft | null> {
+    const r = await this.q("SELECT * FROM onboarding_drafts WHERE id = ?", draftId).first<Row>();
+    return r ? toDraft(r) : null;
+  }
+
+  async listOpenDrafts(limit: number): Promise<OnboardingDraft[]> {
+    const { results } = await this.q("SELECT * FROM onboarding_drafts WHERE status = 'draft' ORDER BY updated_at DESC, id DESC LIMIT ?", limit).all<Row>();
+    return results.map(toDraft);
   }
 
   async getShop(shopId: string): Promise<Shop | null> {
@@ -257,5 +297,14 @@ function toMovement(r: Row): Movement {
     id: s(r.id), shop_id: s(r.shop_id), product_id: s(r.product_id), type: s(r.type) as Movement["type"], qty: n(r.qty),
     unit_price: nn(r.unit_price), unit_cost: nn(r.unit_cost), author_phone: s(r.author_phone), source: s(r.source),
     occurred_at: s(r.occurred_at), business_date: s(r.business_date), batch_id: s(r.batch_id), cancels_id: sn(r.cancels_id), customer: sn(r.customer), created_at: s(r.created_at),
+  };
+}
+
+function toDraft(r: Row): OnboardingDraft {
+  return {
+    id: s(r.id), created_by: s(r.created_by), owner_phone: s(r.owner_phone), owner_name: sn(r.owner_name), shop_name: s(r.shop_name),
+    lines: JSON.parse(s(r.lines)) as DraftLine[], next_line: n(r.next_line), status: s(r.status) as OnboardingDraft["status"], version: n(r.version),
+    account_id: sn(r.account_id), shop_id: sn(r.shop_id), committed_at: sn(r.committed_at), welcome_sent_at: sn(r.welcome_sent_at),
+    created_at: s(r.created_at), updated_at: s(r.updated_at),
   };
 }

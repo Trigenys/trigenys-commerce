@@ -123,7 +123,7 @@ export interface Harness {
   clock: TestClock;
   logs: string[];
   service: CommerceService;
-  call: (method: string, path: string, body?: unknown, opts?: { token?: string | null; actor?: string }) => Promise<{ status: number; body: any }>;
+  call: (method: string, path: string, body?: unknown, opts?: { token?: string | null; actor?: string; author?: string }) => Promise<{ status: number; body: any }>;
 }
 
 export function makeHarness(overrides: Partial<Config> = {}, startAt = "2026-12-09T10:00:00Z"): Harness {
@@ -163,6 +163,7 @@ export function makeHarness(overrides: Partial<Config> = {}, startAt = "2026-12-
     const token = opts.token === undefined ? TOKEN_ELI : opts.token;
     if (token) headers["authorization"] = `Bearer ${token}`;
     if (opts.actor) headers["x-actor-phone"] = opts.actor;
+    if (opts.author) headers["x-author-phone"] = opts.author;
     const res = await handle(new Request(`https://commerce.test${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
     return { status: res.status, body: await res.json() };
   };
