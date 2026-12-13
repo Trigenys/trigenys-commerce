@@ -999,15 +999,55 @@ describe("UX-08 : chaque action est réautorisée au moment où elle s'exécute"
     assert.equal(rows.c, 0);
   });
 
-  it("permission révoquée entre le menu et l'exécution : le gérant retiré ne peut plus rien faire", async () => {
+  it("C3 : permission retirée entre l'affichage du menu et l'exécution → refus à l'exécution, aucune écriture", async () => {
     const h = makeHarness();
     const { shop_id } = await seedShop(h);
     const menu = await h.call("GET", `/v1/members/${encodeURIComponent(MANAGER)}`);
     assert.ok(menu.body.actions.includes("expense.record"));
     await h.call("POST", `/v1/shops/${shop_id}/members/${encodeURIComponent(MANAGER)}/remove`, { request_id: "rm", author_phone: OWNER });
+    const before = h.d1.writes;
     const r = await h.call("POST", `/v1/shops/${shop_id}/expenses`, { request_id: "e1", amount: 1000, label: "transport", author_phone: MANAGER });
     assert.equal(r.status, 403);
     assert.equal(r.body.error.code, "not_member");
+    assert.equal(h.d1.writes, before, "aucune écriture");
+    assert.equal((h.d1.db.prepare("SELECT COUNT(*) AS c FROM expenses").get() as { c: number }).c, 0);
+  });
+
+  async function lastItem() {
+    const h = makeHarness();
+    const { shop_id } = await seedShop(h);
+    await addProduct(h, shop_id, { name: "Savon", unit: "pièce", price: 500 });
+    await h.call("POST", ...mv(shop_id, { request_id: "in1", type: "in", author_phone: OWNER, items: [{ product: "savon", qty: 1 }] }));
+    const sale = (request_id: string, author_phone: string) =>
+      h.call("POST", ...mv(shop_id, { request_id, type: "out", author_phone, items: [{ product: "savon", qty: 1, unit_price: 500 }] }));
+    const outs = () => (h.d1.db.prepare("SELECT COUNT(*) AS c FROM movements WHERE type = 'out'").get() as { c: number }).c;
+    return { sale, outs };
+  }
+
+  it("C5 : deux employés valident en même temps la vente du dernier article → un seul mouvement, le second reçoit un refus clair", async () => {
+    const { sale, outs } = await lastItem();
+    const rs = await Promise.all([sale("eli:last", SELLER), sale("eli:last", MANAGER)]);
+    assert.deepEqual(rs.map((r) => r.status).sort(), [201, 409]);
+    assert.equal(rs.find((r) => r.status === 409)!.body.error.code, "idempotency_conflict");
+    assert.equal(outs(), 1);
+  });
+
+  it("C5 : double validation simultanée par le même employé → un seul mouvement, pas de doublon", async () => {
+    const { sale, outs } = await lastItem();
+    const rs = await Promise.all([sale("eli:tap", SELLER), sale("eli:tap", SELLER)]);
+    assert.deepEqual(rs.map((r) => r.status).sort(), [200, 201]);
+    assert.equal(rs.find((r) => r.status === 200)!.body.duplicate, true);
+    assert.equal(outs(), 1);
+  });
+
+  it("C5 (règle actuelle) : deux ventes distinctes du dernier article passent ; la seconde signale le stock négatif", async () => {
+    const { sale, outs } = await lastItem();
+    const a = await sale("eli:a", SELLER);
+    const b = await sale("eli:b", MANAGER);
+    assert.equal(a.status, 201);
+    assert.equal(b.status, 201);
+    assert.equal(b.body.stock[0].negative, true);
+    assert.equal(outs(), 2);
   });
 
   it("changement de boutique : un membre d'une boutique n'agit pas sur une autre du même compte", async () => {
