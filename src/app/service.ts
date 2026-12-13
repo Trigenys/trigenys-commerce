@@ -5,7 +5,7 @@ import { DomainError, badRequest, forbidden, notFound } from "../core/errors.ts"
 import { sha256Hex } from "../core/hash.ts";
 import { closestCandidates, maskPhone, nameKey, normalizePhone } from "../core/normalize.ts";
 import { lineTotal } from "../core/money.ts";
-import { assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
+import { allowedActions, assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
 import { assertQtyFitsUnit, crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
 import { figuresFromProjections, type SummaryFigures } from "../core/summary.ts";
 import type { DebtEntry, Entitlement, Expense, Member, Movement, Product, Role, Shop } from "../core/types.ts";
@@ -178,9 +178,10 @@ export class CommerceService {
     const list = await this.d.store.membershipsOf(phone);
     const first = list[0];
     if (!first) throw notFound("unknown_member", "Numéro inconnu.");
+    const shops = list.map((m) => ({ ...m, actions: allowedActions(m.role) }));
     return {
       status: 200,
-      body: { account_id: first.account_id, shop_id: first.shop_id, role: first.role, name: first.name, shops: list },
+      body: { account_id: first.account_id, shop_id: first.shop_id, role: first.role, name: first.name, actions: allowedActions(first.role), shops },
     };
   }
 
@@ -347,6 +348,8 @@ export class CommerceService {
     if (cmd.threshold !== null) assertQtyFitsUnit(cmd.name, cmd.unit, cmd.threshold, "threshold");
     return this.idempotent(`product:${shopId}`, requestId, cmd, async () => {
       await this.writableShop(shopId);
+      // Fail closed: a purchase cost with no known author cannot be checked, so it is refused.
+      if (cmd.cost !== null && !cmd.author_phone) throw forbidden("author_required", "Indiquez l'auteur pour enregistrer un prix d'achat.");
       if (cmd.author_phone) {
         const actor = await this.requireMember(shopId, cmd.author_phone);
         if (cmd.cost !== null) assertCan(canSetCost(actor.role), "Le prix d'achat est réservé au patron et aux gérants.");

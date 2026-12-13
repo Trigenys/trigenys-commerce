@@ -22,3 +22,17 @@ export function assertCan(allowed: boolean, message: string): void {
 
 /** Recipients of summaries and alerts: owner and managers. */
 export const receivesReports = canSeeMargins;
+
+/**
+ * Actions a role may trigger, derived from the rules above (never stored).
+ * Menus only: every write re-checks the member's current role when it runs.
+ */
+export function allowedActions(role: Role): string[] {
+  const staff = canSeeMargins(role);
+  return [
+    "movement.record", "product.create", "debt.record", "cancel.own", "member.rename_self",
+    "stock.read", "debts.read", "sales.read", "summary.read",
+    ...(staff ? ["product.cost", "expense.record", "settings.update", "cancel.any", "margins.read"] : []),
+    ...ROLES.filter((t) => canManageMember(role, t)).flatMap((t) => [`member.add.${t}`, `member.remove.${t}`, `member.rename.${t}`]),
+  ];
+}
