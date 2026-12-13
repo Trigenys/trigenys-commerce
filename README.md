@@ -18,7 +18,7 @@ test/unit/     cœur métier, validation, journaux
 test/integration/  service + routeur + vraie migration SQL, avec faux clients sortants
 ```
 
-Principes : le stock est une projection du journal `movements` (append-only, quantités signées) ; une annulation est un mouvement inverse ; chaque écriture passe par une seule `batch()` D1 atomique qui inclut l'enregistrement d'idempotence.
+Principes : le stock est une projection du journal `movements` (append-only, quantités signées) ; une annulation est un mouvement inverse ; chaque écriture passe par une seule `batch()` D1 atomique qui inclut l'enregistrement d'idempotence. Les soldes (stock, dettes, totaux par jour et par produit) sont lus dans des tables de projection tenues uniquement par des triggers `AFTER INSERT`, dans la même transaction que l'écriture du journal ; les journaux refusent `UPDATE` et `DELETE` ([ADR-0001](docs/engineering/adr-0001-etat-des-comptes-materialise.md)).
 
 ## Routes
 

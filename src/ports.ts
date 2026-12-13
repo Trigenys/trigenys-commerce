@@ -1,5 +1,6 @@
 import type {
   Account,
+  DayTotals,
   DebtBalance,
   DebtEntry,
   Entitlement,
@@ -7,6 +8,7 @@ import type {
   Member,
   Movement,
   Product,
+  ProductSales,
   Shop,
 } from "./core/types.ts";
 
@@ -61,6 +63,10 @@ export interface Store {
   movementsBetween(shopId: string, from: string, to: string): Promise<Movement[]>;
   expensesBetween(shopId: string, from: string, to: string): Promise<Expense[]>;
   debtBalances(shopId: string): Promise<DebtBalance[]>;
+  /** Daily rows of the materialized totals, ordered by date. */
+  dailyTotals(shopId: string, from: string, to: string): Promise<DayTotals[]>;
+  /** Sold quantity and sales per product over [from, to] (raw sums; rounding is done in core). */
+  productSales(shopId: string, from: string, to: string): Promise<ProductSales[]>;
 
   /** Inserts the (product, date) alert marker. True if it was newly inserted. */
   claimAlert(productId: string, date: string): Promise<boolean>;

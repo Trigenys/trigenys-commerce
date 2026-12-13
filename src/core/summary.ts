@@ -1,5 +1,5 @@
 import { lineTotal } from "./money.ts";
-import type { DebtBalance, Expense, Movement, Product } from "./types.ts";
+import type { DayTotals, DebtBalance, Expense, Movement, Product, ProductSales } from "./types.ts";
 import { round3 } from "./stock.ts";
 
 export interface Totals {
@@ -154,4 +154,61 @@ export function negativeStock(products: Product[], stock: Map<string, number>) {
     .filter((p) => round3(stock.get(p.id) ?? 0) < 0)
     .map((p) => ({ product_id: p.id, name: p.name, qty: round3(stock.get(p.id) ?? 0), unit: p.unit }))
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Best sellers from per-product sums (qty already rounded to 3 decimals). Same ranking as `topProducts`. */
+export function rankTopProducts(sums: ProductSales[], products: Product[], limit = 3): TopProduct[] {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const rows: TopProduct[] = [];
+  for (const v of sums) {
+    const p = byId.get(v.product_id);
+    if (p && v.qty > 0) rows.push({ product_id: v.product_id, name: p.name, unit: p.unit, qty: v.qty, sales: v.sales });
+  }
+  return rows.sort((a, b) => b.sales - a.sales || b.qty - a.qty || a.name.localeCompare(b.name)).slice(0, limit);
+}
+
+/**
+ * Same figures as `buildFigures`, read from the materialized daily totals (ADR-0001) instead of the journal.
+ * `buildFigures` stays the oracle: the equivalence test proves both are equal.
+ */
+export function figuresFromProjections(input: {
+  days: DayTotals[];
+  previousDays: DayTotals[];
+  productSales: ProductSales[];
+  products: Product[];
+  stock: Map<string, number>;
+  debts: DebtBalance[];
+}): SummaryFigures {
+  const sum = (rows: DayTotals[], f: (d: DayTotals) => number) => rows.reduce((t, d) => t + f(d), 0);
+  const days = input.days;
+  const sales = sum(days, (d) => d.sales);
+  const cogs = sum(days, (d) => d.cogs);
+  const unknownCostSales = sum(days, (d) => d.unknown_cost_sales);
+  const losses = sum(days, (d) => d.losses);
+  const expenses = sum(days, (d) => d.expenses);
+  const profit = sales - unknownCostSales - cogs;
+  return {
+    sales,
+    purchases: sum(days, (d) => d.purchases),
+    cogs,
+    profit,
+    losses,
+    expenses,
+    net: profit - losses - expenses,
+    unknown_cost_sales: unknownCostSales,
+    unknown_cost_count: Math.max(sum(days, (d) => d.unknown_cost_count), 0),
+    unknown_cost_losses: Math.max(sum(days, (d) => d.unknown_cost_losses), 0),
+    has_activity: sum(days, (d) => d.movement_rows + d.expense_rows) > 0,
+    top_products: rankTopProducts(input.productSales.map((r) => ({ ...r, qty: round3(r.qty) })), input.products),
+    sales_count: Math.max(0, sum(days, (d) => d.sales_count)),
+    restock: restockList(input.products, input.stock),
+    negative_stock: negativeStock(input.products, input.stock),
+    sales_by_day: days.filter((d) => d.out_rows > 0).map((d) => ({ date: d.business_date, sales: d.sales })),
+    missing_prices: Math.max(sum(days, (d) => d.missing_prices), 0),
+    debts: debtTotals(input.debts),
+    previous: {
+      sales: sum(input.previousDays, (d) => d.sales),
+      has_activity: sum(input.previousDays, (d) => d.movement_rows + d.expense_rows) > 0,
+    },
+  };
 }
