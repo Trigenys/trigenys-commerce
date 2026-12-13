@@ -32,7 +32,7 @@ Toutes sous `/v1`, jeton `Authorization: Bearer …`, en-tête `X-Request-Id` re
 | Eli | `POST /shops/{id}/movements` | entrée, sortie, perte, inventaire |
 | Eli | `POST /shops/{id}/movements/{mid}/cancel` | annulation par mouvement inverse |
 | Eli | `POST /shops/{id}/expenses`, `POST /shops/{id}/debts` | dépenses, dettes |
-| Eli | `GET /shops/{id}/stock?q=`, `GET /shops/{id}/summary?period=&date=`, `GET /shops/{id}/sales?period=&date=&seller=&product=` | lectures (bilan : `chart_url` = lien signé de l'image du bilan, `null` sans vente, sans `features.charts` ou si charts est indisponible ; ventes : le vendeur ne voit que les siennes) |
+| Eli | `GET /shops/{id}/stock?q=`, `GET /shops/{id}/summary?period=&date=`, `GET /shops/{id}/sales?period=&date=&seller=&product=` | lectures (ventes : le vendeur ne voit que les siennes) |
 | Notify | `POST /jobs/summary` | bilan envoyé aux destinataires |
 | Notify | `GET /shops/{id}/schedule` | heure du bilan, destinataires |
 | Notify | `POST /jobs/schedules/sync?after=&limit=` | rattrapage : repousse le planning de chaque boutique (20 max par appel, suivre `next`) |
@@ -103,4 +103,4 @@ Commerce appelle directement Charts pour les bilans déclenchés par Notify (`PO
 
 ### Authentification Entitlement
 
-Commerce lit l'abonnement (`GET /v1/entitlements/{account_id}`) et crée l'essai à l'ouverture d'un compte (`POST /v1/entitlements`). Le secret `ENTITLEMENT_TOKEN` de Commerce correspond au secret dédié `SERVICE_TOKEN_COMMERCE` du Worker d'abonnement, jamais à une entrée ajoutée dans `SERVICE_TOKENS` (secret partagé : le réécrire révoquerait les autres services). Les droits (`read`, `create`) sont fixés par `callerScopes` côté abonnement. Le graphique du bilan n'est demandé que si l'abonnement renvoie `features.charts: true` (forfait `pro` ou essai). Un compte sans abonnement (404) reçoit l'essai au premier accès, puis suit ses limites. Seule une panne d'Entitlement (réseau, 5xx) laisse passer en mode `open`, sans graphique.
+Commerce lit l'abonnement (`GET /v1/entitlements/{account_id}`) et crée l'essai à l'ouverture d'un compte (`POST /v1/entitlements`). Le secret `ENTITLEMENT_TOKEN` de Commerce correspond au secret dédié `SERVICE_TOKEN_COMMERCE` du Worker d'abonnement, jamais à une entrée ajoutée dans `SERVICE_TOKENS` (secret partagé : le réécrire révoquerait les autres services). Les droits (`read`, `create`) sont fixés par `callerScopes` côté abonnement. Le graphique du bilan n'est demandé que si l'abonnement renvoie `features.charts: true` (forfait `pro` ou essai). La même image est renvoyée par `GET /shops/{id}/summary` dans `chart_url` (lien signé) ; `chart_url` vaut `null` sans vente sur la période, sans `features.charts`, abonnement indisponible ou charts en panne, sans jamais faire échouer la lecture. Un compte sans abonnement (404) reçoit l'essai au premier accès, puis suit ses limites. Seule une panne d'Entitlement (réseau, 5xx) laisse passer en mode `open`, sans graphique.
