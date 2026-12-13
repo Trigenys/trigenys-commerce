@@ -79,7 +79,7 @@ async function loadJournal(w: World, ops: number, seed: number) {
       const cost = r.next() < 0.25 ? null : r.next() < 0.1 ? 0 : r.pick([p.cost ?? 700, 3, 777, 125_000]);
       const signed = type === "in" ? qty : type === "adjust" ? round3((r.next() - 0.5) * 20) : -qty;
       const m: Movement = {
-        id: id("mov"), shop_id: shop, product_id: p.id, type, qty: signed, unit_price: price, unit_cost: cost,
+        id: id("mov"), shop_id: shop, product_id: p.id, type, qty: signed, unit_price: price, unit_cost: cost, customer: null,
         author_phone: "+237677000001", source: "test", occurred_at: `${date}T10:00:00Z`, business_date: date,
         batch_id: id("bat"), cancels_id: null, created_at: `${date}T10:00:00Z`,
       };
@@ -225,7 +225,7 @@ describe("état des comptes matérialisé (ADR-0001)", () => {
     const w = await seedWorld(SqliteD1.withMigrations(), 1);
     const p = w.products.get("shop_0")![2]!;
     const sale: Movement = {
-      id: id("mov"), shop_id: "shop_0", product_id: p.id, type: "out", qty: -2, unit_price: null, unit_cost: null,
+      id: id("mov"), shop_id: "shop_0", product_id: p.id, type: "out", qty: -2, unit_price: null, unit_cost: null, customer: null,
       author_phone: "+237677000001", source: "test", occurred_at: "2026-11-02T10:00:00Z", business_date: "2026-11-02",
       batch_id: id("bat"), cancels_id: null, created_at: "2026-11-02T10:00:00Z",
     };
