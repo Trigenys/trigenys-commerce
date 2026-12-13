@@ -37,3 +37,12 @@ Failure memory for this service (RAIDER). Add an entry for any significant failu
   - any change to the state of a shared test tenant (plan, members, activation) goes through the orchestrating session before the test, when it can affect another session;
   - each test checks its preconditions right before it acts (plan, `members_max`, active members) and records them with the result.
 - **Lesson**: a shared qualification account is shared mutable state. Its changes are coordinated like a deployment, and every test re-reads its preconditions instead of trusting an earlier baseline.
+
+## 2026-12-13 — Near miss: moving a calculation from TypeScript to SQL changes its rounding
+
+- **Context**: ADR-0001 moves the account state into projection tables fed by SQLite triggers. Line totals were computed in TypeScript with `Math.round`.
+- **Root cause (prevented)**: SQLite `round()` rounds half away from zero and takes another path than `Math.round` for values such as `0.49999999999999994`; a naive port would have shifted sales and costs by one unit on some lines and broken the equality with the historical figures. A second trap: wrangler splits migration statements and only recognises uppercase `BEGIN`/`END` around trigger bodies.
+- **Classification**: near miss, caught during design and tests, never shipped.
+- **Resolution**: exact emulation in the `movement_values` view: `CAST(x AS INTEGER) + (x - CAST(x AS INTEGER) >= 0.5)`; trigger bodies written with uppercase `BEGIN`/`END`, and `wrangler d1 migrations apply --local` run on the migration.
+- **Prevention**: `test/integration/projections.test.ts`: a rounding property test (10,000 random pairs plus edge cases against `lineTotal`), and an equivalence test where random journals across several shops and days must give exactly the figures of `buildFigures`, the stock of `projectStock` and the old debt query; the `projections-check.sql` script must return zero drift.
+- **Lesson**: any calculation moved from TypeScript to SQL is proven by an equivalence test that keeps the TypeScript code as the oracle, never by reading the SQL.

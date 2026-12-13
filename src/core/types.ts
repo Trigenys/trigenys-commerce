@@ -91,6 +91,15 @@ export interface DebtBalance {
   balance: number;
 }
 
+/** One row of the materialized daily totals (ADR-0001): raw signed sums of one shop's business day. */
+export interface DayTotals {
+  business_date: string; sales: number; cogs: number; unknown_cost_sales: number; unknown_cost_count: number;
+  purchases: number; losses: number; unknown_cost_losses: number; missing_prices: number; sales_count: number;
+  expenses: number; movement_rows: number; out_rows: number; expense_rows: number;
+}
+
+export interface ProductSales { product_id: string; qty: number; sales: number }
+
 export interface Entitlement {
   plan: string;
   state: EntitlementState;

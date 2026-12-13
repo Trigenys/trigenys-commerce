@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { D1Like, D1Stmt } from "../../src/adapters/d1-store.ts";
 
+const MIGRATIONS = join(import.meta.dirname, "..", "..", "migrations");
+
 type SqlValue = string | number | bigint | null | Uint8Array;
 
 /**
@@ -19,11 +21,16 @@ export class SqliteD1 implements D1Like {
     this.db.exec("PRAGMA foreign_keys = ON");
   }
 
-  static withMigrations(dir = join(import.meta.dirname, "..", "..", "migrations")): SqliteD1 {
+  /** Applies the sorted migrations of `dir`; `only` selects some of them (e.g. to load a journal before 0003). */
+  static withMigrations(dir = MIGRATIONS, only: (file: string) => boolean = () => true): SqliteD1 {
     const d1 = new SqliteD1();
-    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-    for (const f of files) d1.db.exec(readFileSync(join(dir, f), "utf8"));
+    d1.migrate(dir, only);
     return d1;
+  }
+
+  migrate(dir = MIGRATIONS, only: (file: string) => boolean = () => true): void {
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql") && only(f)).sort();
+    for (const f of files) this.db.exec(readFileSync(join(dir, f), "utf8"));
   }
 
   prepare(sql: string): D1Stmt {

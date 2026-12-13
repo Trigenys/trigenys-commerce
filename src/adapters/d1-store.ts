@@ -1,6 +1,6 @@
 import { DomainError } from "../core/errors.ts";
 import { nameKey } from "../core/normalize.ts";
-import type { DebtBalance, Expense, Member, Movement, Product, Shop } from "../core/types.ts";
+import type { DayTotals, DebtBalance, Expense, Member, Movement, Product, ProductSales, Shop } from "../core/types.ts";
 import type { IdempotencyRecord, Membership, Store, WriteOp } from "../ports.ts";
 
 /** Minimal slice of the D1 API used here (also implemented by the node:sqlite test shim). */
@@ -170,7 +170,7 @@ export class D1Store implements Store {
   }
 
   async stock(shopId: string): Promise<Map<string, number>> {
-    const { results } = await this.q("SELECT product_id, SUM(qty) AS qty FROM movements WHERE shop_id = ? GROUP BY product_id", shopId).all<Row>();
+    const { results } = await this.q("SELECT product_id, qty FROM stock_levels WHERE shop_id = ?", shopId).all<Row>();
     return new Map(results.map((r) => [s(r.product_id), Math.round(n(r.qty) * 1000) / 1000]));
   }
 
@@ -197,12 +197,26 @@ export class D1Store implements Store {
   }
 
   async debtBalances(shopId: string): Promise<DebtBalance[]> {
-    const { results } = await this.q(
-      "SELECT MAX(who) AS who, direction, SUM(CASE kind WHEN 'new' THEN amount ELSE -amount END) AS balance " +
-        "FROM debt_entries WHERE shop_id = ? GROUP BY who_key, direction ORDER BY who_key",
-      shopId,
-    ).all<Row>();
+    const { results } = await this.q("SELECT who, direction, balance FROM debt_balances WHERE shop_id = ? ORDER BY who_key, direction", shopId).all<Row>();
     return results.map((r) => ({ who: s(r.who), direction: s(r.direction) as DebtBalance["direction"], balance: n(r.balance) }));
+  }
+
+  async dailyTotals(shopId: string, from: string, to: string): Promise<DayTotals[]> {
+    const { results } = await this.q("SELECT * FROM daily_totals WHERE shop_id = ? AND business_date BETWEEN ? AND ? ORDER BY business_date", shopId, from, to).all<Row>();
+    return results.map((r) => ({
+      business_date: s(r.business_date), sales: n(r.sales), cogs: n(r.cogs), unknown_cost_sales: n(r.unknown_cost_sales),
+      unknown_cost_count: n(r.unknown_cost_count), purchases: n(r.purchases), losses: n(r.losses),
+      unknown_cost_losses: n(r.unknown_cost_losses), missing_prices: n(r.missing_prices), sales_count: n(r.sales_count),
+      expenses: n(r.expenses), movement_rows: n(r.movement_rows), out_rows: n(r.out_rows), expense_rows: n(r.expense_rows),
+    }));
+  }
+
+  async productSales(shopId: string, from: string, to: string): Promise<ProductSales[]> {
+    const { results } = await this.q(
+      "SELECT product_id, SUM(qty) AS qty, SUM(sales) AS sales FROM daily_product_sales WHERE shop_id = ? AND business_date BETWEEN ? AND ? GROUP BY product_id",
+      shopId, from, to,
+    ).all<Row>();
+    return results.map((r) => ({ product_id: s(r.product_id), qty: n(r.qty), sales: n(r.sales) }));
   }
 
   async claimAlert(productId: string, date: string): Promise<boolean> {

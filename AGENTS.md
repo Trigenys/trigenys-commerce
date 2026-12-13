@@ -11,7 +11,7 @@ Keep transport, persistence and provider adapters behind explicit boundaries so 
 Service rules:
 
 - Every write goes through one atomic D1 `batch()` that includes the idempotency record; a replay writes nothing.
-- Stock is never stored: it is the sum of signed `movements`. A cancellation is an inverse movement, never an update or delete.
+- The journals (`movements`, `expenses`, `debt_entries`) are append-only and are the source of truth (enforced by guard triggers). Balances are read from projection tables maintained only by `AFTER INSERT` triggers in the same transaction (ADR-0001); application code never writes them. A cancellation is an inverse movement.
 - Amounts are integer XAF, dates ISO 8601, business day in `Africa/Douala`.
 - Never log a secret or a full phone number (mask: `+2376••••12`).
 - No deployment, no real secret and no remote resource creation without the owner's explicit agreement.

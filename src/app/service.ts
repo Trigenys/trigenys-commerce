@@ -7,7 +7,7 @@ import { closestCandidates, maskPhone, nameKey, normalizePhone } from "../core/n
 import { lineTotal } from "../core/money.ts";
 import { assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
 import { assertQtyFitsUnit, crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
-import { buildFigures, type SummaryFigures } from "../core/summary.ts";
+import { figuresFromProjections, type SummaryFigures } from "../core/summary.ts";
 import type { DebtEntry, Entitlement, Expense, Member, Movement, Product, Role, Shop } from "../core/types.ts";
 import * as v from "../core/validation.ts";
 import type { ChartSpec, ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
@@ -658,16 +658,15 @@ export class CommerceService {
     const range = periodRange(period, date);
     const prev = previousPeriodRange(period, date);
     const s = this.d.store;
-    const [products, stock, movements, expenses, previousMovements, previousExpenses, debts] = await Promise.all([
+    const [products, stock, days, previousDays, productSales, debts] = await Promise.all([
       s.listProducts(shop.id),
       s.stock(shop.id),
-      s.movementsBetween(shop.id, range.from, range.to),
-      s.expensesBetween(shop.id, range.from, range.to),
-      s.movementsBetween(shop.id, prev.from, prev.to),
-      s.expensesBetween(shop.id, prev.from, prev.to),
+      s.dailyTotals(shop.id, range.from, range.to),
+      s.dailyTotals(shop.id, prev.from, prev.to),
+      s.productSales(shop.id, range.from, range.to),
       s.debtBalances(shop.id),
     ]);
-    return buildFigures({ movements, expenses, previousMovements, previousExpenses, products, stock, debts });
+    return figuresFromProjections({ days, previousDays, productSales, products, stock, debts });
   }
 
   // ───────────────────────── planification ─────────────────────────
