@@ -2,7 +2,7 @@ import { CommerceService, DEFAULT_CONFIG, type Config } from "../../src/app/serv
 import { D1Store } from "../../src/adapters/d1-store.ts";
 import { createRouter } from "../../src/http/router.ts";
 import type { Entitlement } from "../../src/core/types.ts";
-import type { ChartSpec, ChartsClient, EntitlementClient, Logger, NotifyClient, NotifyMessage } from "../../src/ports.ts";
+import type { ChartSpec, ChartsClient, EntitlementClient, Logger, NotifyClient, NotifyMessage, PlanGrant } from "../../src/ports.ts";
 import { SqliteD1 } from "./sqlite-d1.ts";
 
 export const TOKEN_ELI = "test-token-eli";
@@ -69,6 +69,14 @@ export class FakeEntitlement implements EntitlementClient {
     this.trials.push({ requestId, accountId });
     this.missing = false;
   }
+
+  grants: Array<{ accountId: string } & PlanGrant> = [];
+
+  async grant(accountId: string, body: PlanGrant): Promise<void> {
+    if (this.rejectWith !== null) throw Object.assign(new Error(`entitlement -> ${this.rejectWith}`), { status: this.rejectWith });
+    if (this.unreachable) throw new Error("réseau");
+    this.grants.push({ accountId, ...body });
+  }
 }
 
 export class FakeCharts implements ChartsClient {
@@ -115,7 +123,7 @@ export interface Harness {
   clock: TestClock;
   logs: string[];
   service: CommerceService;
-  call: (method: string, path: string, body?: unknown, opts?: { token?: string | null; actor?: string }) => Promise<{ status: number; body: any }>;
+  call: (method: string, path: string, body?: unknown, opts?: { token?: string | null; actor?: string; author?: string }) => Promise<{ status: number; body: any }>;
 }
 
 export function makeHarness(overrides: Partial<Config> = {}, startAt = "2026-12-09T10:00:00Z"): Harness {
@@ -155,6 +163,7 @@ export function makeHarness(overrides: Partial<Config> = {}, startAt = "2026-12-
     const token = opts.token === undefined ? TOKEN_ELI : opts.token;
     if (token) headers["authorization"] = `Bearer ${token}`;
     if (opts.actor) headers["x-actor-phone"] = opts.actor;
+    if (opts.author) headers["x-author-phone"] = opts.author;
     const res = await handle(new Request(`https://commerce.test${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
     return { status: res.status, body: await res.json() };
   };

@@ -1,5 +1,5 @@
 import type { Entitlement } from "../core/types.ts";
-import type { ChartSpec, ChartsClient, EntitlementClient, NotifyClient, NotifyMessage } from "../ports.ts";
+import type { ChartSpec, ChartsClient, EntitlementClient, NotifyClient, NotifyMessage, PlanGrant } from "../ports.ts";
 
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -124,6 +124,10 @@ export class HttpEntitlementClient implements EntitlementClient {
 
   async createTrial(requestId: string, accountId: string): Promise<void> {
     await this.http.call("POST", "/v1/entitlements", requestId, { request_id: requestId, account_id: accountId });
+  }
+
+  async grant(accountId: string, body: PlanGrant): Promise<void> {
+    await this.http.call("POST", `/v1/entitlements/${encodeURIComponent(accountId)}/grant`, body.request_id, body);
   }
 }
 

@@ -1,16 +1,17 @@
 import { classifyExpense } from "../core/categories.ts";
-import { composeStockAlert, composeSummary, stockAlertTemplateParams, summaryTemplateParams } from "../core/compose.ts";
-import { businessDate, inQuietHours, localTime, periodLabel, periodRange, previousPeriodRange, type Period } from "../core/dates.ts";
+import { composeStockAlert, composeSummary, composeWelcome, stockAlertTemplateParams, summaryTemplateParams } from "../core/compose.ts";
+import { addMonths, businessDate, inQuietHours, localTime, periodLabel, periodRange, previousPeriodRange, type Period } from "../core/dates.ts";
 import { DomainError, badRequest, forbidden, notFound } from "../core/errors.ts";
 import { sha256Hex } from "../core/hash.ts";
 import { closestCandidates, maskPhone, nameKey, normalizePhone } from "../core/normalize.ts";
 import { lineTotal } from "../core/money.ts";
-import { allowedActions, assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
+import { ADMIN_ACTIONS, allowedActions, assertCan, canCancelAny, canChangeSettings, canManageMember, canRecordExpense, canSeeMargins, canSetCost, receivesReports } from "../core/roles.ts";
 import { assertQtyFitsUnit, crossesThreshold, deltaFor, resolveProduct, round3, sameUnit, stockLine, unknownProductError } from "../core/stock.ts";
+import { draftCatalogue, draftProblems, draftSummary, expenseCategory, MAX_DRAFT_LINES, type DraftLineInput, type ProductLine } from "../core/onboarding.ts";
 import { figuresFromProjections, type SummaryFigures } from "../core/summary.ts";
-import type { DebtEntry, Entitlement, Expense, Member, Movement, Product, Role, Shop } from "../core/types.ts";
+import type { DebtEntry, DraftLine, Entitlement, Expense, Member, Movement, OnboardingDraft, Product, Role, Shop } from "../core/types.ts";
 import * as v from "../core/validation.ts";
-import type { ChartSpec, ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
+import type { AdminAudit, ChartSpec, ChartsClient, Clock, EntitlementClient, Ids, IdempotencyRecord, Logger, NotifyClient, Store, WriteOp } from "../ports.ts";
 
 export interface Config {
   cancelWindowMinutes: number;
@@ -21,6 +22,10 @@ export interface Config {
   entitlementEnabled: boolean;
   /** Behaviour when the entitlement service is unreachable. */
   entitlementFailMode: "open" | "closed";
+  /** Platform Superadmin phones (E.164), from server config only (ADR-0002). */
+  superadminPhones: readonly string[];
+  /** Oldest history a Superadmin draft may import, in months (IMPORT_MAX_AGE_MONTHS). */
+  importMaxAgeMonths: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -30,6 +35,8 @@ export const DEFAULT_CONFIG: Config = {
   defaultCountryCode: "237",
   entitlementEnabled: false,
   entitlementFailMode: "open",
+  superadminPhones: [],
+  importMaxAgeMonths: 24,
 };
 
 export interface Deps {
@@ -177,11 +184,19 @@ export class CommerceService {
     const phone = v.phone({ phone: decodeURIComponent(rawPhone) }, "phone", this.d.config.defaultCountryCode);
     const list = await this.d.store.membershipsOf(phone);
     const first = list[0];
-    if (!first) throw notFound("unknown_member", "Numéro inconnu.");
+    if (!first) {
+      // A Superadmin may own no shop: Eli still needs to know the platform role.
+      if (this.isSuperadmin(phone)) return { status: 200, body: { superadmin: true, admin_actions: ADMIN_ACTIONS, shops: [] } };
+      throw notFound("unknown_member", "Numéro inconnu.");
+    }
     const shops = list.map((m) => ({ ...m, actions: allowedActions(m.role) }));
     return {
       status: 200,
-      body: { account_id: first.account_id, shop_id: first.shop_id, role: first.role, name: first.name, actions: allowedActions(first.role), shops },
+      body: {
+        account_id: first.account_id, shop_id: first.shop_id, role: first.role, name: first.name, actions: allowedActions(first.role), shops,
+        // Fields absent for everyone else: the shape of a non-Superadmin answer does not change.
+        ...(this.isSuperadmin(phone) ? { superadmin: true, admin_actions: ADMIN_ACTIONS } : {}),
+      },
     };
   }
 
@@ -193,33 +208,35 @@ export class CommerceService {
       owner_name: v.optStr(o, "owner_name", 80),
       shop_name: v.str(o, "shop_name", { max: 80 }),
     };
-    return this.idempotent("account", requestId, cmd, async () => {
-      // Deterministic ids: a retried request re-uses the same account for the entitlement call.
-      const seed = await sha256Hex(`account:${requestId}`);
-      const accountId = `acc_${seed.slice(0, 20)}`;
-      const shopId = `shop_${seed.slice(20, 40)}`;
-      const at = this.now().toISOString();
+    return this.idempotent("account", requestId, cmd, () => this.openAccount(requestId, cmd));
+  }
 
-      let trialCreated = false;
-      if (this.d.config.entitlementEnabled) {
-        try {
-          await this.d.entitlement.createTrial(requestId, accountId);
-          trialCreated = true;
-        } catch (e) {
-          this.entitlementFailure(e, "trial_creation_failed", accountId, "Essai impossible à créer pour le moment.");
-        }
+  private async openAccount(requestId: string, cmd: { owner_phone: string; owner_name: string | null; shop_name: string }): Promise<Outcome> {
+    // Deterministic ids: a retried request re-uses the same account for the entitlement call.
+    const seed = await sha256Hex(`account:${requestId}`);
+    const accountId = `acc_${seed.slice(0, 20)}`;
+    const shopId = `shop_${seed.slice(20, 40)}`;
+    const at = this.now().toISOString();
+
+    let trialCreated = false;
+    if (this.d.config.entitlementEnabled) {
+      try {
+        await this.d.entitlement.createTrial(requestId, accountId);
+        trialCreated = true;
+      } catch (e) {
+        this.entitlementFailure(e, "trial_creation_failed", accountId, "Essai impossible à créer pour le moment.");
       }
-      return {
-        status: 201,
-        body: { account_id: accountId, shop_id: shopId, role: "owner", trial_created: trialCreated },
-        ops: [
-          { t: "account", account: { id: accountId, created_at: at } },
-          { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.shop_name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
-          { t: "member", member: { shop_id: shopId, phone: cmd.owner_phone, name: cmd.owner_name, role: "owner", created_at: at, removed_at: null } },
-        ],
-        after: this.scheduleSync(accountId, shopId),
-      };
-    });
+    }
+    return {
+      status: 201,
+      body: { account_id: accountId, shop_id: shopId, role: "owner", trial_created: trialCreated },
+      ops: [
+        { t: "account", account: { id: accountId, created_at: at } },
+        { t: "shop", shop: { id: shopId, account_id: accountId, name: cmd.shop_name, summary_time: "20:00", timezone: "Africa/Douala", created_at: at } },
+        { t: "member", member: { shop_id: shopId, phone: cmd.owner_phone, name: cmd.owner_name, role: "owner", created_at: at, removed_at: null } },
+      ],
+      after: this.scheduleSync(accountId, shopId),
+    };
   }
 
   async createShop(accountId: string, raw: unknown): Promise<Result> {
@@ -248,6 +265,405 @@ export class CommerceService {
     });
   }
 
+  // ───────────────────────── Superadmin (ADR-0002) ─────────────────────────
+
+  private isSuperadmin(phone: string | null): boolean {
+    return phone !== null && this.d.config.superadminPhones.includes(phone);
+  }
+
+  /**
+   * Re-checks the platform role on every admin command. A refusal is journaled on its own
+   * (the command writes nothing else) and answered 403; an unreadable author is refused too.
+   */
+  private async adminActor(o: Body, action: string, target: AuditTarget): Promise<string> {
+    let phone: string | null = null;
+    try {
+      phone = this.phone(o, "author_phone");
+    } catch {
+      // Unreadable author: refused below like any other non-Superadmin.
+    }
+    if (this.isSuperadmin(phone)) return phone!;
+    const rid = typeof o["request_id"] === "string" ? o["request_id"].slice(0, 100) : null;
+    await this.d.store.appendAdminAudit(this.auditEntry(phone, action, target, rid, "denied"));
+    this.d.log.warn("admin_denied", { action, actor: phone ? maskPhone(phone) : null });
+    throw forbidden("not_superadmin", "Action réservée au Superadmin de la plateforme.");
+  }
+
+  private auditEntry(actor: string | null, action: string, target: AuditTarget, requestId: string | null, outcome: AdminAudit["outcome"]): AdminAudit {
+    return {
+      at: this.now().toISOString(), actor_phone: actor, action, target_account: target.account ?? null, target_shop: target.shop ?? null,
+      target_draft: target.draft ?? null, request_id: requestId, outcome,
+    };
+  }
+
+  private auditOp(actor: string, action: string, target: AuditTarget, requestId: string): WriteOp {
+    return { t: "admin_audit", entry: this.auditEntry(actor, action, target, requestId, "ok") };
+  }
+
+  // ── brouillons d'inscription : rien n'existe avant le commit ──
+
+  private async loadDraft(draftId: string): Promise<OnboardingDraft> {
+    const d = await this.d.store.getDraft(draftId);
+    if (!d) throw notFound("unknown_draft", "Brouillon introuvable.");
+    return d;
+  }
+
+  private draftTarget(d: OnboardingDraft): AuditTarget {
+    return { draft: d.id, ...(d.account_id ? { account: d.account_id } : {}), ...(d.shop_id ? { shop: d.shop_id } : {}) };
+  }
+
+  private recap(d: OnboardingDraft): Body {
+    return {
+      draft_id: d.id, status: d.status, version: d.version, owner_phone: d.owner_phone, owner_name: d.owner_name, shop_name: d.shop_name,
+      lines: d.lines, summary: draftSummary(d.lines), problems: draftProblems(d),
+      ...(d.status === "committed" ? { committed: { account_id: d.account_id, shop_id: d.shop_id, committed_at: d.committed_at } } : {}),
+    };
+  }
+
+  /** The owner of a shop already has an account: a draft would open a second one. */
+  private async assertNoAccount(phone: string): Promise<void> {
+    if ((await this.d.store.membershipsOf(phone)).some((m) => m.role === "owner")) {
+      throw new DomainError("owner_has_account", 409, "Ce numéro possède déjà un compte.");
+    }
+  }
+
+  /** Dates of imported history: not in the future (shop time) nor older than IMPORT_MAX_AGE_MONTHS. */
+  private importDate(o: Body): string {
+    const date = v.isoDate(typeof o["date"] === "string" ? o["date"] : null);
+    const today = businessDate(this.now(), DRAFT_TIMEZONE);
+    if (date > today) throw new DomainError("date_in_future", 400, `« ${date} » est dans le futur.`, { field: "date" });
+    const months = this.d.config.importMaxAgeMonths;
+    if (date < addMonths(today, -months)) {
+      throw new DomainError("date_too_old", 400, `« ${date} » remonte à plus de ${months} mois.`, { field: "date", max_age_months: months });
+    }
+    return date;
+  }
+
+  private draftLine(o: Body): DraftLineInput {
+    const type = v.oneOf(o, "type", ["product", "sale", "purchase", "expense", "debt", "member"] as const);
+    switch (type) {
+      case "product": {
+        const p = { ...productFields(o), aliases: v.stringList(o, "aliases", 10) };
+        const stock = v.optQty(o, "stock");
+        if (stock !== null) assertQtyFitsUnit(p.name, p.unit, stock, "stock");
+        return { type, ...p, stock };
+      }
+      case "sale":
+        return { type, date: this.importDate(o), product: v.str(o, "product", { max: 80 }), qty: v.qty(o, "qty"), unit_price: v.xaf(o, "unit_price") };
+      case "purchase":
+        return { type, date: this.importDate(o), product: v.str(o, "product", { max: 80 }), qty: v.qty(o, "qty"), unit_cost: v.xaf(o, "unit_cost") };
+      case "expense":
+        return { type, date: this.importDate(o), amount: v.xaf(o, "amount"), label: v.str(o, "label", { max: 120 }), category: v.optStr(o, "category", 40) };
+      case "debt":
+        return { type, who: v.str(o, "who", { max: 80 }), direction: v.oneOf(o, "direction", v.DIRECTIONS), amount: v.xaf(o, "amount"), date: this.importDate(o) };
+      case "member":
+        return { type, phone: this.phone(o, "phone"), name: v.optStr(o, "name", 80), role: v.oneOf(o, "role", ["manager", "seller"] as const) };
+    }
+  }
+
+  async adminCreateDraft(raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.draft.create", {});
+    const requestId = v.requestId(o);
+    const cmd = { owner_phone: this.phone(o, "owner_phone"), owner_name: v.optStr(o, "owner_name", 80), shop_name: v.str(o, "shop_name", { max: 80 }) };
+    return this.idempotent("admin:draft", requestId, { ...cmd, author_phone: actor }, async () => {
+      await this.assertNoAccount(cmd.owner_phone);
+      const at = this.now().toISOString();
+      const draft: OnboardingDraft = {
+        id: this.d.ids.next("drf"), created_by: actor, ...cmd, lines: [], next_line: 1, status: "draft", version: 1,
+        account_id: null, shop_id: null, committed_at: null, welcome_sent_at: null, created_at: at, updated_at: at,
+      };
+      return {
+        status: 201,
+        body: { draft_id: draft.id, status: draft.status, version: draft.version, ...cmd, lines: [] },
+        ops: [{ t: "draft", draft, insert: true }, this.auditOp(actor, "admin.draft.create", { draft: draft.id }, requestId)],
+      };
+    });
+  }
+
+  /** Open drafts, newest first: lets Eli resume after a break. Every Superadmin sees them all. */
+  async adminListDrafts(authorPhone: string | null): Promise<Result> {
+    const actor = await this.adminActor({ author_phone: authorPhone }, "admin.draft.read", {});
+    const drafts = await this.d.store.listOpenDrafts(20);
+    await this.d.store.appendAdminAudit(this.auditEntry(actor, "admin.draft.read", {}, null, "ok"));
+    return {
+      status: 200,
+      body: { drafts: drafts.map((d) => ({ draft_id: d.id, shop_name: d.shop_name, owner_phone: d.owner_phone, version: d.version, updated_at: d.updated_at })) },
+    };
+  }
+
+  async adminGetDraft(draftId: string, authorPhone: string | null): Promise<Result> {
+    const actor = await this.adminActor({ author_phone: authorPhone }, "admin.draft.read", { draft: draftId });
+    const d = await this.loadDraft(draftId);
+    await this.d.store.appendAdminAudit(this.auditEntry(actor, "admin.draft.read", this.draftTarget(d), null, "ok"));
+    return { status: 200, body: this.recap(d) };
+  }
+
+  /** add / set / remove, all or nothing, against the version the Superadmin read. */
+  async adminDraftLines(draftId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.draft.lines", { draft: draftId });
+    const requestId = v.requestId(o);
+    const version = draftVersion(o);
+    const rawOps = o["ops"];
+    if (!Array.isArray(rawOps) || rawOps.length === 0 || rawOps.length > 50) {
+      throw badRequest("« ops » : 1 à 50 opérations attendues.", { field: "ops", max: 50 });
+    }
+    const ops = rawOps.map((r, i) => {
+      try {
+        const x = v.asObject(r);
+        const op = v.oneOf(x, "op", ["add", "set", "remove"] as const);
+        if (op === "add") return { op, line: this.draftLine(v.asObject(x["line"])) };
+        const id = v.str(x, "id", { max: 20 });
+        return op === "set" ? { op, id, line: this.draftLine(v.asObject(x["line"])) } : { op, id };
+      } catch (e) {
+        if (e instanceof DomainError) throw new DomainError(e.code, e.status, `Opération ${i + 1} : ${e.message}`, { ...e.details, op: i });
+        throw e;
+      }
+    });
+    return this.idempotent(`admin:lines:${draftId}`, requestId, { version, ops, author_phone: actor }, async () => {
+      const d = await this.loadDraft(draftId);
+      if (d.status !== "draft") throw draftNotEditable();
+      if (d.version !== version) throw versionConflict(d.version);
+      const lines = [...d.lines];
+      let next = d.next_line;
+      ops.forEach((op, i) => {
+        if (op.op === "add") {
+          lines.push({ ...op.line, id: `l${next++}` } as DraftLine);
+          return;
+        }
+        const at = lines.findIndex((l) => l.id === op.id);
+        if (at < 0) throw badRequest(`Opération ${i + 1} : ligne « ${op.id} » introuvable.`, { field: "id", op: i });
+        if (op.op === "set") lines[at] = { ...op.line, id: op.id } as DraftLine;
+        else lines.splice(at, 1);
+      });
+      if (lines.length > MAX_DRAFT_LINES) {
+        throw new DomainError("too_many_lines", 400, `Un brouillon compte au plus ${MAX_DRAFT_LINES} lignes.`, { max: MAX_DRAFT_LINES });
+      }
+      const updated: OnboardingDraft = { ...d, lines, next_line: next, version: d.version + 1, updated_at: this.now().toISOString() };
+      return {
+        status: 200,
+        body: this.recap(updated),
+        ops: [{ t: "draft", draft: updated, insert: false }, this.auditOp(actor, "admin.draft.lines", { draft: draftId }, requestId)],
+      };
+    });
+  }
+
+  async adminCancelDraft(draftId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.draft.cancel", { draft: draftId });
+    const requestId = v.requestId(o);
+    return this.idempotent(`admin:cancel:${draftId}`, requestId, { author_phone: actor }, async () => {
+      const d = await this.loadDraft(draftId);
+      if (d.status !== "draft") throw draftNotEditable();
+      const updated: OnboardingDraft = { ...d, status: "cancelled", version: d.version + 1, updated_at: this.now().toISOString() };
+      return {
+        status: 200,
+        body: { draft_id: draftId, status: "cancelled" },
+        ops: [{ t: "draft", draft: updated, insert: false }, this.auditOp(actor, "admin.draft.cancel", { draft: draftId }, requestId)],
+      };
+    });
+  }
+
+  /**
+   * Account, shop, owner, members, products, history at its dates of origin and opening stock, in
+   * one batch. No alert and no message: only the trial and the Notify schedule, like POST /v1/accounts.
+   */
+  async adminCommitDraft(draftId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.draft.commit", { draft: draftId });
+    const requestId = v.requestId(o);
+    const version = draftVersion(o);
+    return this.idempotent(`admin:commit:${draftId}`, requestId, { version, author_phone: actor }, async () => {
+      const d = await this.loadDraft(draftId);
+      if (d.status === "committed") throw new DomainError("draft_committed", 409, "Ce brouillon est déjà validé.", { account_id: d.account_id, shop_id: d.shop_id });
+      if (d.status === "cancelled") throw new DomainError("draft_cancelled", 409, "Ce brouillon a été annulé.");
+      if (d.version !== version) throw versionConflict(d.version);
+      const problems = draftProblems(d);
+      if (problems.length) throw new DomainError("draft_invalid", 400, "Le brouillon contient des erreurs : corrigez-les avant de valider.", { problems });
+      await this.assertNoAccount(d.owner_phone);
+
+      // Ids derive from the draft: a retried commit re-uses the same account for the trial.
+      const opened = await this.openAccount(`draft:${d.id}`, d);
+      const accountId = String(opened.body["account_id"]);
+      const shopId = String(opened.body["shop_id"]);
+      const memberLines = d.lines.filter((l) => l.type === "member");
+      const ent = await this.entitlementOf(accountId);
+      if (ent && 1 + memberLines.length > ent.features.members_max) {
+        throw forbidden("limit_reached", "Nombre maximum de membres atteint pour la formule d'essai.");
+      }
+
+      const now = this.now();
+      const at = now.toISOString();
+      const today = businessDate(now, DRAFT_TIMEZONE);
+      const ops: WriteOp[] = [...opened.ops];
+      for (const l of memberLines) ops.push({ t: "member", member: { shop_id: shopId, phone: l.phone, name: l.name, role: l.role, created_at: at, removed_at: null } });
+
+      const productOf = new Map<ProductLine, Product>();
+      for (const l of d.lines) {
+        if (l.type !== "product") continue;
+        const { stock: _stock, id: _id, type: _type, ...fields } = l;
+        const product = this.newProduct(shopId, fields, [...productOf.values()]);
+        productOf.set(l, product);
+        ops.push({ t: "product", product });
+      }
+
+      const catalogue = draftCatalogue(d.lines);
+      // Sales add back, purchases take off: the opening adjustment lands every product on its declared stock.
+      const imported = new Map<string, number>();
+      const movement = (product: Product, type: Movement["type"], qty: number, unitPrice: number | null, unitCost: number | null, date: string, occurredAt: string): WriteOp => ({
+        t: "movement",
+        movement: {
+          id: this.d.ids.next("mov"), shop_id: shopId, product_id: product.id, type, qty, unit_price: unitPrice, unit_cost: unitCost, author_phone: actor,
+          source: "onboarding", occurred_at: occurredAt, business_date: date, batch_id: d.id, cancels_id: null, customer: null, created_at: at,
+        },
+      });
+      let sales = 0;
+      let purchases = 0;
+      let expenses = 0;
+      let debts = 0;
+      for (const l of d.lines) {
+        if (l.type === "sale" || l.type === "purchase") {
+          const product = productOf.get(catalogue.get(nameKey(l.product))!)!;
+          const sale = l.type === "sale";
+          imported.set(product.id, (imported.get(product.id) ?? 0) + (sale ? l.qty : -l.qty));
+          ops.push(sale
+            ? movement(product, "out", -l.qty, l.unit_price, product.cost, l.date, historyInstant(l.date))
+            : movement(product, "in", l.qty, l.unit_cost, l.unit_cost, l.date, historyInstant(l.date)));
+          if (sale) sales++;
+          else purchases++;
+        } else if (l.type === "expense") {
+          expenses++;
+          ops.push({ t: "expense", expense: {
+            id: this.d.ids.next("exp"), shop_id: shopId, amount: l.amount, label: l.label, category: expenseCategory(l), author_phone: actor,
+            occurred_at: historyInstant(l.date), business_date: l.date, source: "onboarding",
+          } });
+        } else if (l.type === "debt") {
+          debts++;
+          ops.push({ t: "debt", entry: {
+            id: this.d.ids.next("debt"), shop_id: shopId, who: l.who, who_key: nameKey(l.who), direction: l.direction, kind: "new", amount: l.amount,
+            author_phone: actor, created_at: historyInstant(l.date), business_date: l.date, source: "onboarding",
+          } });
+        }
+      }
+      for (const [l, product] of productOf) {
+        const qty = round3((l.stock ?? 0) + (imported.get(product.id) ?? 0));
+        if (qty !== 0) ops.push(movement(product, "adjust", qty, null, product.cost, today, at));
+      }
+
+      const committed: OnboardingDraft = { ...d, status: "committed", version: d.version + 1, account_id: accountId, shop_id: shopId, committed_at: at, updated_at: at };
+      ops.push({ t: "draft", draft: committed, insert: false }, this.auditOp(actor, "admin.draft.commit", this.draftTarget(committed), requestId));
+      const summary = draftSummary(d.lines);
+      return {
+        status: 201,
+        body: {
+          draft_id: d.id, account_id: accountId, shop_id: shopId,
+          imported: { products: summary.products, members: summary.members, sales, purchases, expenses, debts, stocked_products: summary.stocked_products },
+        },
+        ops,
+        ...(opened.after ? { after: opened.after } : {}),
+      };
+    });
+  }
+
+  /** Exactly the text that will be sent; readable before the commit. */
+  async adminWelcomePreview(draftId: string, authorPhone: string | null): Promise<Result> {
+    const actor = await this.adminActor({ author_phone: authorPhone }, "admin.welcome.preview", { draft: draftId });
+    const d = await this.loadDraft(draftId);
+    await this.d.store.appendAdminAudit(this.auditEntry(actor, "admin.welcome.preview", this.draftTarget(d), null, "ok"));
+    return {
+      status: 200,
+      body: {
+        text: composeWelcome(d.shop_name, d.owner_name), to_masked: `••${d.owner_phone.slice(-2)}`, sent: d.welcome_sent_at !== null,
+        ...(d.welcome_sent_at ? { sent_at: d.welcome_sent_at } : {}),
+      },
+    };
+  }
+
+  /** Sent once per draft: the Notify key holds to the draft, so a retry after a failure never sends twice. */
+  async adminWelcomeSend(draftId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.welcome.send", { draft: draftId });
+    const requestId = v.requestId(o);
+    return this.idempotent(`admin:welcome:${draftId}`, requestId, { author_phone: actor }, async () => {
+      const d = await this.loadDraft(draftId);
+      if (d.status !== "committed" || !d.account_id) throw new DomainError("draft_not_committed", 409, "Validez d'abord le brouillon.");
+      if (d.welcome_sent_at) throw new DomainError("welcome_already_sent", 409, "Le message de bienvenue a déjà été envoyé.", { sent_at: d.welcome_sent_at });
+      try {
+        await this.d.notify.send({ tenant_id: d.account_id, to: d.owner_phone, idempotency_key: `welcome:${d.id}`, text: composeWelcome(d.shop_name, d.owner_name) });
+      } catch (e) {
+        this.d.log.error("welcome_send_failed", { draft_id: d.id, to: maskPhone(d.owner_phone), error: errMsg(e) });
+        throw new DomainError("notify_failed", 502, "Envoi du message de bienvenue impossible pour le moment.");
+      }
+      const sentAt = this.now().toISOString();
+      return {
+        status: 200,
+        body: { draft_id: d.id, sent: true, sent_at: sentAt },
+        ops: [{ t: "draft_welcome", draft_id: d.id, at: sentAt }, this.auditOp(actor, "admin.welcome.send", this.draftTarget(d), requestId)],
+      };
+    });
+  }
+
+  /** Paid-plan validation without payment, delegated to Abonnement (idempotent there on request_id). */
+  async adminGrantPlan(accountId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.plan.grant", { account: accountId });
+    const requestId = v.requestId(o);
+    const months = o["months"];
+    if (typeof months !== "number" || !Number.isInteger(months) || months < 1 || months > 24) {
+      throw badRequest("« months » : entier de 1 à 24 attendu.", { field: "months" });
+    }
+    const cmd = { plan: v.str(o, "plan", { max: 40 }), months, reason: v.str(o, "reason", { max: 200 }) };
+    return this.idempotent(`admin:plan:${accountId}`, requestId, { ...cmd, author_phone: actor }, async () => {
+      if (!this.d.config.entitlementEnabled) throw new DomainError("entitlement_unavailable", 503, "Service Abonnement non configuré.");
+      if ((await this.d.store.countShops(accountId)) === 0) throw notFound("unknown_account", "Compte introuvable.");
+      await this.d.entitlement.grant(accountId, { request_id: requestId, ...cmd, granted_by: actor });
+      return {
+        status: 200,
+        body: { account_id: accountId, plan: cmd.plan, months: cmd.months, granted: true },
+        ops: [{ t: "admin_audit", entry: this.auditEntry(actor, "admin.plan.grant", { account: accountId }, requestId, "ok") }],
+      };
+    });
+  }
+
+  /** Finds a client by shop name or owner phone. A read: the audit row is the only write, the query is not kept. */
+  async adminSearchAccounts(raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.accounts.search", {});
+    const requestId = "request_id" in o ? v.requestId(o) : null;
+    const query = v.str(o, "query", { max: 60 });
+    if (query.length < 2) throw badRequest("« query » : 2 à 60 caractères attendus.", { field: "query" });
+    const digits = query.replace(/\D/g, "");
+    const byPhone = digits.length >= 3 && /^[\d\s+.\-]+$/.test(query);
+    const key = nameKey(query);
+    // shortcut: full scan of shops, add a normalized name_key column + index when shops reach a few thousand
+    const matched = (await this.d.store.listShopOwners())
+      .map((s) => ({ ...s, key: nameKey(s.shop_name) }))
+      .filter((s) => (byPhone ? s.owner_phone !== null && s.owner_phone.replace(/\D/g, "").includes(digits) : key !== "" && s.key.includes(key)))
+      .sort((a, b) => Number(b.key === key) - Number(a.key === key) || a.shop_name.localeCompare(b.shop_name, "fr"));
+    // One entry per account: its first matching shop in that order.
+    const seen = new Set<string>();
+    const perAccount = matched.filter((s) => !seen.has(s.account_id) && seen.add(s.account_id));
+    const accounts = await Promise.all(
+      perAccount.slice(0, 10).map(async (s) => ({
+        account_id: s.account_id, shop_name: s.shop_name, owner_phone: s.owner_phone, status: await this.planState(s.account_id),
+      })),
+    );
+    await this.d.store.appendAdminAudit(this.auditEntry(actor, "admin.accounts.search", {}, requestId, "ok"));
+    return { status: 200, body: { accounts, truncated: perAccount.length > 10 } };
+  }
+
+  /** Subscription state for display only: no trial is created and a failure never blocks the caller. */
+  private async planState(accountId: string): Promise<string | null> {
+    if (!this.d.config.entitlementEnabled) return null;
+    try {
+      return (await this.d.entitlement.get(accountId))?.state ?? null;
+    } catch (e) {
+      this.d.log.warn("entitlement_unavailable", { account_id: accountId, error: errMsg(e) });
+      return null;
+    }
+  }
+
   // ───────────────────────── membres ─────────────────────────
 
   async addMember(shopId: string, raw: unknown): Promise<Result> {
@@ -263,16 +679,22 @@ export class CommerceService {
       const { shop, ent } = await this.writableShop(shopId);
       const actor = await this.requireMember(shopId, cmd.author_phone);
       assertCan(canManageMember(actor.role, cmd.role), "Vous ne pouvez pas ajouter ce rôle.");
-      const existing = await this.d.store.getMember(shopId, cmd.phone);
-      if (existing && !existing.removed_at) throw new DomainError("member_exists", 409, "Ce numéro est déjà membre.");
-      if (ent) {
-        const active = (await this.d.store.listMembers(shopId)).filter((m) => !m.removed_at).length;
-        if (active >= ent.features.members_max) throw forbidden("limit_reached", "Nombre maximum de membres atteint pour votre formule.");
-      }
-      const member: Member = { shop_id: shopId, phone: cmd.phone, name: cmd.name, role: cmd.role, created_at: this.now().toISOString(), removed_at: null };
-      const after = receivesReports(member.role) ? this.scheduleSync(shop.account_id, shopId) : undefined;
-      return { status: 201, body: { member: publicMember(member) }, ops: [{ t: "member", member }], ...(after ? { after } : {}) };
+      return this.memberOutcome(shop, ent, cmd);
     });
+  }
+
+  /** Adds a member once the author is cleared; subscription limits always apply. */
+  private async memberOutcome(shop: Shop, ent: Entitlement | null, cmd: { phone: string; name: string | null; role: Role }): Promise<Outcome> {
+    const shopId = shop.id;
+    const existing = await this.d.store.getMember(shopId, cmd.phone);
+    if (existing && !existing.removed_at) throw new DomainError("member_exists", 409, "Ce numéro est déjà membre.");
+    if (ent) {
+      const active = (await this.d.store.listMembers(shopId)).filter((m) => !m.removed_at).length;
+      if (active >= ent.features.members_max) throw forbidden("limit_reached", "Nombre maximum de membres atteint pour votre formule.");
+    }
+    const member: Member = { shop_id: shopId, phone: cmd.phone, name: cmd.name, role: cmd.role, created_at: this.now().toISOString(), removed_at: null };
+    const after = receivesReports(member.role) ? this.scheduleSync(shop.account_id, shopId) : undefined;
+    return { status: 201, body: { member: publicMember(member) }, ops: [{ t: "member", member }], ...(after ? { after } : {}) };
   }
 
   async removeMember(shopId: string, rawPhone: string, raw: unknown): Promise<Result> {
@@ -336,16 +758,7 @@ export class CommerceService {
   async createProduct(shopId: string, raw: unknown): Promise<Result> {
     const o = v.asObject(raw);
     const requestId = v.requestId(o);
-    const cmd = {
-      name: v.str(o, "name", { max: 80 }),
-      aliases: v.stringList(o, "aliases"),
-      unit: v.str(o, "unit", { max: 20 }),
-      price: v.optXaf(o, "price"),
-      cost: v.optXaf(o, "cost"),
-      threshold: v.optQty(o, "threshold"),
-      author_phone: v.optPhone(o, "author_phone", this.d.config.defaultCountryCode),
-    };
-    if (cmd.threshold !== null) assertQtyFitsUnit(cmd.name, cmd.unit, cmd.threshold, "threshold");
+    const cmd = { ...productFields(o), author_phone: v.optPhone(o, "author_phone", this.d.config.defaultCountryCode) };
     return this.idempotent(`product:${shopId}`, requestId, cmd, async () => {
       await this.writableShop(shopId);
       // Fail closed: a purchase cost with no known author cannot be checked, so it is refused.
@@ -354,27 +767,31 @@ export class CommerceService {
         const actor = await this.requireMember(shopId, cmd.author_phone);
         if (cmd.cost !== null) assertCan(canSetCost(actor.role), "Le prix d'achat est réservé au patron et aux gérants.");
       }
-      const existing = await this.d.store.listProducts(shopId);
-      const keys = [...new Set([cmd.name, ...cmd.aliases].map(nameKey).filter(Boolean))];
-      const clash = existing.find((p) => p.keys.some((k) => keys.includes(k)));
-      if (clash) {
-        throw new DomainError("duplicate_product", 409, `« ${clash.name} » existe déjà.`, { product_id: clash.id });
-      }
-      const product: Product = {
-        id: this.d.ids.next("prd"),
-        shop_id: shopId,
-        name: cmd.name,
-        name_key: nameKey(cmd.name),
-        unit: cmd.unit,
-        price: cmd.price,
-        cost: cmd.cost,
-        threshold: cmd.threshold,
-        keys,
-        aliases: cmd.aliases,
-        created_at: this.now().toISOString(),
-      };
+      const product = this.newProduct(shopId, cmd, await this.d.store.listProducts(shopId));
       return { status: 201, body: { product: publicProduct(product) }, ops: [{ t: "product", product }] };
     });
+  }
+
+  /** Builds a product; refused (409) when one of its names is already taken in `existing`. */
+  private newProduct(shopId: string, cmd: ProductCmd, existing: readonly Product[]): Product {
+    const keys = [...new Set([cmd.name, ...cmd.aliases].map(nameKey).filter(Boolean))];
+    const clash = existing.find((p) => p.keys.some((k) => keys.includes(k)));
+    if (clash) {
+      throw new DomainError("duplicate_product", 409, `« ${clash.name} » existe déjà.`, { product_id: clash.id });
+    }
+    return {
+      id: this.d.ids.next("prd"),
+      shop_id: shopId,
+      name: cmd.name,
+      name_key: nameKey(cmd.name),
+      unit: cmd.unit,
+      price: cmd.price,
+      cost: cmd.cost,
+      threshold: cmd.threshold,
+      keys,
+      aliases: cmd.aliases,
+      created_at: this.now().toISOString(),
+    };
   }
 
   // ───────────────────────── mouvements ─────────────────────────
@@ -869,4 +1286,43 @@ function publicMember(m: Member) {
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+type ProductCmd = ReturnType<typeof productFields>;
+
+type AuditTarget = { account?: string; shop?: string; draft?: string };
+
+/** Shops opened from a draft start in this zone (as in openAccount): it dates the imported history. */
+const DRAFT_TIMEZONE = "Africa/Douala";
+
+/** Imported history has a date, not a time: noon UTC stays on that date in the shop's zone. */
+function historyInstant(date: string): string {
+  return `${date}T12:00:00.000Z`;
+}
+
+function draftVersion(o: Body): number {
+  const n = o["version"];
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1) throw badRequest("« version » : entier attendu (celle du récapitulatif lu).", { field: "version" });
+  return n;
+}
+
+function versionConflict(current: number): DomainError {
+  return new DomainError("version_conflict", 409, "Le brouillon a changé entre-temps : relisez le récapitulatif.", { version: current });
+}
+
+function draftNotEditable(): DomainError {
+  return new DomainError("draft_not_editable", 409, "Ce brouillon est déjà validé ou annulé.");
+}
+
+function productFields(o: Body) {
+  const p = {
+    name: v.str(o, "name", { max: 80 }),
+    aliases: v.stringList(o, "aliases"),
+    unit: v.str(o, "unit", { max: 20 }),
+    price: v.optXaf(o, "price"),
+    cost: v.optXaf(o, "cost"),
+    threshold: v.optQty(o, "threshold"),
+  };
+  if (p.threshold !== null) assertQtyFitsUnit(p.name, p.unit, p.threshold, "threshold");
+  return p;
 }

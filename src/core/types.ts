@@ -72,6 +72,8 @@ export interface Expense {
   author_phone: string | null;
   occurred_at: string;
   business_date: string;
+  /** "onboarding" for lines imported from a Superadmin draft; absent otherwise. */
+  source?: string | null;
 }
 
 export interface DebtEntry {
@@ -85,6 +87,7 @@ export interface DebtEntry {
   author_phone: string | null;
   created_at: string;
   business_date: string;
+  source?: string | null;
 }
 
 export interface DebtBalance {
@@ -118,4 +121,33 @@ export interface StockLine {
   below_threshold: boolean;
   /** Stock below zero: more went out than was recorded in. To check. */
   negative: boolean;
+}
+
+/** One line of a Superadmin onboarding draft, validated on entry (ADR-0002, drafts). */
+export type DraftLine = { id: string } & (
+  | { type: "product"; name: string; aliases: string[]; unit: string; price: number | null; cost: number | null; threshold: number | null; stock: number | null }
+  | { type: "sale"; date: string; product: string; qty: number; unit_price: number }
+  | { type: "purchase"; date: string; product: string; qty: number; unit_cost: number }
+  | { type: "expense"; date: string; amount: number; label: string; category: string | null }
+  | { type: "debt"; who: string; direction: DebtDirection; amount: number; date: string }
+  | { type: "member"; phone: string; name: string | null; role: "manager" | "seller" }
+);
+
+export interface OnboardingDraft {
+  id: string;
+  created_by: string;
+  owner_phone: string;
+  owner_name: string | null;
+  shop_name: string;
+  lines: DraftLine[];
+  /** Next line number: ids are never reused. */
+  next_line: number;
+  status: "draft" | "committed" | "cancelled";
+  version: number;
+  account_id: string | null;
+  shop_id: string | null;
+  committed_at: string | null;
+  welcome_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
 }

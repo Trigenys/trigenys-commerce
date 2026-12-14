@@ -7,6 +7,7 @@ import type {
   Expense,
   Member,
   Movement,
+  OnboardingDraft,
   Product,
   ProductSales,
   Shop,
@@ -23,7 +24,23 @@ export type WriteOp =
   | { t: "product"; product: Product }
   | { t: "movement"; movement: Movement }
   | { t: "expense"; expense: Expense }
-  | { t: "debt"; entry: DebtEntry };
+  | { t: "debt"; entry: DebtEntry }
+  | { t: "admin_audit"; entry: AdminAudit }
+  /** Insert, or full update of a draft (its version must be the previous one + 1). */
+  | { t: "draft"; draft: OnboardingDraft; insert: boolean }
+  | { t: "draft_welcome"; draft_id: string; at: string };
+
+/** One line of the append-only Superadmin journal. */
+export interface AdminAudit {
+  at: string;
+  actor_phone: string | null;
+  action: string;
+  target_account: string | null;
+  target_shop: string | null;
+  target_draft: string | null;
+  request_id: string | null;
+  outcome: "ok" | "denied";
+}
 
 export interface IdempotencyRecord {
   scope: string;
@@ -42,6 +59,14 @@ export interface Membership {
   name: string | null;
 }
 
+/** A shop and its active owner's phone (null if it has none), for the Superadmin client search. */
+export interface ShopOwner {
+  account_id: string;
+  shop_id: string;
+  shop_name: string;
+  owner_phone: string | null;
+}
+
 /** Persistence port. Implemented over D1 in production and over node:sqlite in tests. */
 export interface Store {
   getIdempotency(scope: string, requestId: string): Promise<IdempotencyRecord | null>;
@@ -52,6 +77,8 @@ export interface Store {
   /** Shops ordered by id, strictly after `after` (keyset page). */
   listShops(after: string, limit: number): Promise<Shop[]>;
   countShops(accountId: string): Promise<number>;
+  /** Every shop with its active owner. */
+  listShopOwners(): Promise<ShopOwner[]>;
   getMember(shopId: string, phone: string): Promise<Member | null>;
   listMembers(shopId: string): Promise<Member[]>;
   membershipsOf(phone: string): Promise<Membership[]>;
@@ -71,6 +98,13 @@ export interface Store {
   /** Inserts the (product, date) alert marker. True if it was newly inserted. */
   claimAlert(productId: string, date: string): Promise<boolean>;
   releaseAlert(productId: string, date: string): Promise<void>;
+
+  getDraft(draftId: string): Promise<OnboardingDraft | null>;
+  /** Open drafts (status draft), newest first. */
+  listOpenDrafts(limit: number): Promise<OnboardingDraft[]>;
+
+  /** Journals an admin call on its own (a refusal, or a read: nothing else is written). */
+  appendAdminAudit(entry: AdminAudit): Promise<void>;
 }
 
 export interface NotifyMessage {
@@ -92,6 +126,16 @@ export interface EntitlementClient {
   /** null: the account has no subscription yet (404), as opposed to the service being unavailable (throws). */
   get(accountId: string): Promise<Entitlement | null>;
   createTrial(requestId: string, accountId: string): Promise<void>;
+  /** Grants a plan without payment (Superadmin). Idempotent on request_id on the Entitlement side. */
+  grant(accountId: string, body: PlanGrant): Promise<void>;
+}
+
+export interface PlanGrant {
+  request_id: string;
+  plan: string;
+  months: number;
+  granted_by: string;
+  reason: string;
 }
 
 export interface ChartSpec {

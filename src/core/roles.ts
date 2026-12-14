@@ -27,6 +27,12 @@ export const receivesReports = canSeeMargins;
  * Actions a role may trigger, derived from the rules above (never stored).
  * Menus only: every write re-checks the member's current role when it runs.
  */
+/** Platform actions of a Superadmin (ADR-0002); never derived from a shop role. */
+export const ADMIN_ACTIONS: readonly string[] = [
+  "admin.draft.create", "admin.draft.read", "admin.draft.lines", "admin.draft.cancel", "admin.draft.commit",
+  "admin.welcome.preview", "admin.welcome.send", "admin.plan.grant", "admin.accounts.search",
+];
+
 export function allowedActions(role: Role): string[] {
   const staff = canSeeMargins(role);
   return [
