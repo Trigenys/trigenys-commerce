@@ -1,7 +1,7 @@
 import { DomainError } from "../core/errors.ts";
 import { nameKey } from "../core/normalize.ts";
 import type { DayTotals, DebtBalance, DraftLine, Expense, Member, Movement, OnboardingDraft, Product, ProductSales, Shop } from "../core/types.ts";
-import type { AdminAudit, IdempotencyRecord, Membership, Store, WriteOp } from "../ports.ts";
+import type { AdminAudit, IdempotencyRecord, Membership, ShopOwner, Store, WriteOp } from "../ports.ts";
 
 /** Minimal slice of the D1 API used here (also implemented by the node:sqlite test shim). */
 export interface D1Stmt {
@@ -181,6 +181,14 @@ export class D1Store implements Store {
   async countShops(accountId: string): Promise<number> {
     const r = await this.q("SELECT COUNT(*) AS c FROM shops WHERE account_id = ?", accountId).first<Row>();
     return n(r?.c ?? 0);
+  }
+
+  async listShopOwners(): Promise<ShopOwner[]> {
+    const { results } = await this.q(
+      "SELECT s.id, s.account_id, s.name, (SELECT m.phone FROM members m WHERE m.shop_id = s.id AND m.role = 'owner' AND m.removed_at IS NULL " +
+        "ORDER BY m.created_at LIMIT 1) AS owner_phone FROM shops s",
+    ).all<Row>();
+    return results.map((r) => ({ account_id: s(r.account_id), shop_id: s(r.id), shop_name: s(r.name), owner_phone: sn(r.owner_phone) }));
   }
 
   async getMember(shopId: string, phone: string): Promise<Member | null> {

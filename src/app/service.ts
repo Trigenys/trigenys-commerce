@@ -626,6 +626,44 @@ export class CommerceService {
     });
   }
 
+  /** Finds a client by shop name or owner phone. A read: the audit row is the only write, the query is not kept. */
+  async adminSearchAccounts(raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.accounts.search", {});
+    const requestId = "request_id" in o ? v.requestId(o) : null;
+    const query = v.str(o, "query", { max: 60 });
+    if (query.length < 2) throw badRequest("« query » : 2 à 60 caractères attendus.", { field: "query" });
+    const digits = query.replace(/\D/g, "");
+    const byPhone = digits.length >= 3 && /^[\d\s+.\-]+$/.test(query);
+    const key = nameKey(query);
+    // shortcut: full scan of shops, add a normalized name_key column + index when shops reach a few thousand
+    const matched = (await this.d.store.listShopOwners())
+      .map((s) => ({ ...s, key: nameKey(s.shop_name) }))
+      .filter((s) => (byPhone ? s.owner_phone !== null && s.owner_phone.replace(/\D/g, "").includes(digits) : key !== "" && s.key.includes(key)))
+      .sort((a, b) => Number(b.key === key) - Number(a.key === key) || a.shop_name.localeCompare(b.shop_name, "fr"));
+    // One entry per account: its first matching shop in that order.
+    const seen = new Set<string>();
+    const perAccount = matched.filter((s) => !seen.has(s.account_id) && seen.add(s.account_id));
+    const accounts = await Promise.all(
+      perAccount.slice(0, 10).map(async (s) => ({
+        account_id: s.account_id, shop_name: s.shop_name, owner_phone: s.owner_phone, status: await this.planState(s.account_id),
+      })),
+    );
+    await this.d.store.appendAdminAudit(this.auditEntry(actor, "admin.accounts.search", {}, requestId, "ok"));
+    return { status: 200, body: { accounts, truncated: perAccount.length > 10 } };
+  }
+
+  /** Subscription state for display only: no trial is created and a failure never blocks the caller. */
+  private async planState(accountId: string): Promise<string | null> {
+    if (!this.d.config.entitlementEnabled) return null;
+    try {
+      return (await this.d.entitlement.get(accountId))?.state ?? null;
+    } catch (e) {
+      this.d.log.warn("entitlement_unavailable", { account_id: accountId, error: errMsg(e) });
+      return null;
+    }
+  }
+
   // ───────────────────────── membres ─────────────────────────
 
   async addMember(shopId: string, raw: unknown): Promise<Result> {

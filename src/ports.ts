@@ -59,6 +59,14 @@ export interface Membership {
   name: string | null;
 }
 
+/** A shop and its active owner's phone (null if it has none), for the Superadmin client search. */
+export interface ShopOwner {
+  account_id: string;
+  shop_id: string;
+  shop_name: string;
+  owner_phone: string | null;
+}
+
 /** Persistence port. Implemented over D1 in production and over node:sqlite in tests. */
 export interface Store {
   getIdempotency(scope: string, requestId: string): Promise<IdempotencyRecord | null>;
@@ -69,6 +77,8 @@ export interface Store {
   /** Shops ordered by id, strictly after `after` (keyset page). */
   listShops(after: string, limit: number): Promise<Shop[]>;
   countShops(accountId: string): Promise<number>;
+  /** Every shop with its active owner. */
+  listShopOwners(): Promise<ShopOwner[]>;
   getMember(shopId: string, phone: string): Promise<Member | null>;
   listMembers(shopId: string): Promise<Member[]>;
   membershipsOf(phone: string): Promise<Membership[]>;

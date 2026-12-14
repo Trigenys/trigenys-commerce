@@ -49,6 +49,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/commit`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCommitDraft(c.params[0]!, b)) },
   { method: "GET", pattern: re(`/v1/admin/drafts/${ID}/welcome`), callers: ELI, run: (s, c) => s.adminWelcomePreview(c.params[0]!, c.author) },
   { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/welcome/send`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminWelcomeSend(c.params[0]!, b)) },
+  { method: "POST", pattern: re("/v1/admin/accounts/search"), callers: ELI, run: (s, c) => c.body().then((b) => s.adminSearchAccounts(b)) },
   { method: "POST", pattern: re(`/v1/admin/accounts/${ID}/plan`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminGrantPlan(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members`), callers: ELI, run: (s, c) => c.body().then((b) => s.addMember(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/shops/${ID}/members/${ID}/name`), callers: ELI, run: (s, c) => c.body().then((b) => s.setMemberName(c.params[0]!, c.params[1]!, b)) },

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { MANAGER, OWNER, SELLER, STRANGER, makeHarness, seedShop } from "../support/harness.ts";
+import { MANAGER, OWNER, SELLER, STRANGER, TOKEN_NOTIFY, makeHarness, seedShop } from "../support/harness.ts";
 import { configFrom } from "../../src/index.ts";
 
 const ADMIN = "+237699000059";
@@ -245,6 +245,85 @@ describe("Superadmin (ADR-0002)", () => {
     const down = await h.call("POST", `/v1/admin/accounts/${account_id}/plan`, { ...body, request_id: "g4" });
     assert.notEqual(down.status, 200, "Abonnement injoignable : aucune validation supposée");
     assert.equal(audit(h).filter((a) => a["outcome"] === "ok").length, 1);
+  });
+
+  describe("recherche de client", () => {
+    const search = (h: ReturnType<typeof admin>, query: unknown, author = ADMIN, extra: Record<string, unknown> = {}) =>
+      h.call("POST", "/v1/admin/accounts/search", { author_phone: author, query, ...extra });
+    const open = async (h: ReturnType<typeof admin>, shop_name: string, owner_phone: string) => {
+      const r = await h.call("POST", "/v1/accounts", { request_id: `acc-${owner_phone.slice(1)}`, owner_phone, shop_name });
+      assert.equal(r.status, 201);
+      return r.body as { account_id: string; shop_id: string };
+    };
+    const names = (r: { body: { accounts: Array<{ shop_name: string }> } }) => r.body.accounts.map((x) => x.shop_name);
+
+    it("refus : non-superadmin 403 journalisé, jeton autre qu'Eli refusé, query ou request_id invalide 400", async () => {
+      const h = admin();
+      await seedShop(h);
+      const denied = await search(h, "awa", OWNER, { request_id: "s1" });
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.error.code, "not_superadmin");
+      assert.deepEqual(audit(h).map((r) => ({ ...r })), [{ actor_phone: OWNER, action: "admin.accounts.search", target_shop: null, request_id: "s1", outcome: "denied" }]);
+      const notEli = await h.call("POST", "/v1/admin/accounts/search", { author_phone: ADMIN, query: "awa" }, { token: TOKEN_NOTIFY });
+      assert.equal(notEli.status, 403);
+      assert.equal(notEli.body.error.code, "forbidden");
+      for (const q of ["a", " a ", "x".repeat(61), 12, undefined]) assert.equal((await search(h, q)).status, 400, String(q));
+      for (const rid of ["", 5, null]) {
+        const r = await search(h, "awa", ADMIN, { request_id: rid });
+        assert.deepEqual([r.status, r.body.error.details?.field], [400, "request_id"], String(rid));
+      }
+      assert.equal(audit(h).length, 1);
+    });
+
+    it("nom (casse et accents ignorés), numéro du patron, tri, un compte par entrée, statut, journal ; rien d'autre écrit", async () => {
+      const h = admin();
+      await seedShop(h);
+      const a = await open(h, "Épicerie du Coin", "+237677000101");
+      await open(h, "epicerie", "+237677000102");
+      await open(h, "Boulangerie Ngo", "+237677000103");
+      const second = await h.call("POST", `/v1/accounts/${a.account_id}/shops`, { request_id: "s2", author_phone: "+237677000101", name: "Épicerie Marché" });
+      assert.equal(second.status, 201);
+      const before = { shops: count(h, "shops"), members: count(h, "members"), accounts: count(h, "accounts"), idem: count(h, "idempotency") };
+
+      const none = await search(h, "pressing");
+      assert.deepEqual(none, { status: 200, body: { accounts: [], truncated: false } });
+      const one = await search(h, "boulang", ADMIN, { request_id: "q2" });
+      assert.equal(one.status, 200);
+      assert.equal(one.body.accounts.length, 1);
+      assert.equal(one.body.accounts[0].owner_phone, "+237677000103", "numéro complet pour le Superadmin");
+      assert.equal(one.body.accounts[0].status, "active");
+      assert.deepEqual(names(await search(h, "Épicerie")), ["epicerie", "Épicerie du Coin"], "exacte d'abord ; une entrée par compte, sa première boutique trouvée");
+      assert.deepEqual(names(await search(h, "EPICERIE")), ["epicerie", "Épicerie du Coin"]);
+      assert.deepEqual(names(await search(h, "épicerie du")), ["Épicerie du Coin"]);
+      assert.deepEqual(names(await search(h, "marché")), ["Épicerie Marché"]);
+
+      const byPhone = await search(h, "677 000-101");
+      assert.deepEqual(byPhone.body.accounts, [{ account_id: a.account_id, shop_name: "Épicerie du Coin", owner_phone: "+237677000101", status: "active" }]);
+      assert.deepEqual(names(await search(h, "+237 677 000 10")), ["Boulangerie Ngo", "epicerie", "Épicerie du Coin"]);
+      assert.equal((await search(h, "677000003")).body.accounts.length, 0, "un vendeur n'est pas le patron");
+
+      h.entitlement.unreachable = true;
+      const down = await search(h, "boulang");
+      assert.equal(down.status, 200, "Abonnement injoignable : la recherche répond quand même");
+      assert.equal(down.body.accounts[0].status, null);
+
+      assert.deepEqual({ shops: count(h, "shops"), members: count(h, "members"), accounts: count(h, "accounts"), idem: count(h, "idempotency") }, before);
+      const rows = audit(h);
+      assert.equal(rows.length, 10);
+      assert.ok(rows.every((r) => r["action"] === "admin.accounts.search" && r["outcome"] === "ok" && r["actor_phone"] === ADMIN));
+      assert.equal(rows[1]!["request_id"], "q2");
+      assert.ok(!h.logs.some((l) => l.includes("000-101")), "la requête n'est pas journalisée");
+    });
+
+    it("plus de 10 comptes : 10 entrées et truncated", async () => {
+      const h = admin();
+      for (let i = 0; i < 12; i++) await open(h, `Boutique ${String(i).padStart(2, "0")}`, `+2376770002${String(i).padStart(2, "0")}`);
+      const r = await search(h, "boutique");
+      assert.equal(r.body.accounts.length, 10);
+      assert.equal(r.body.truncated, true);
+      assert.equal(r.body.accounts[0].shop_name, "Boutique 00");
+      assert.equal((await search(h, "boutique 11")).body.truncated, false);
+    });
   });
 
   it("GET members : superadmin seulement pour un numéro listé, même sans boutique", async () => {
