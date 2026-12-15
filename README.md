@@ -32,7 +32,7 @@ Toutes sous `/v1`, jeton `Authorization: Bearer …`, en-tête `X-Request-Id` re
 | Eli | `POST /shops/{id}/movements` | entrée, sortie, perte, inventaire |
 | Eli | `POST /shops/{id}/movements/{mid}/cancel` | annulation par mouvement inverse |
 | Eli | `POST /shops/{id}/expenses`, `POST /shops/{id}/debts` | dépenses, dettes |
-| Eli | `GET /shops/{id}/stock?q=`, `GET /shops/{id}/summary?period=&date=`, `GET /shops/{id}/sales?period=&date=&seller=&product=` | lectures (ventes : le vendeur ne voit que les siennes) |
+| Eli | `GET /shops/{id}/stock?q=`, `GET /shops/{id}/summary?period=&date=`, `GET /shops/{id}/sales?period=&date=&seller=&product=`, `GET /shops/{id}/debts` | lectures avec `X-Actor-Phone` obligatoire, membre actif ; ventes du vendeur limitées aux siennes, dettes réservées au patron/gérant |
 | Notify | `POST /jobs/summary` | bilan envoyé aux destinataires |
 | Notify | `GET /shops/{id}/schedule` | heure du bilan, destinataires |
 | Notify | `POST /jobs/schedules/sync?after=&limit=` | rattrapage : repousse le planning de chaque boutique (20 max par appel, suivre `next`) |
