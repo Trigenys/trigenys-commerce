@@ -163,11 +163,10 @@ export class CommerceService {
     return m;
   }
 
-  /** Role of an optional reader. No actor means the least-privileged (seller) view. */
-  private async readerRole(shopId: string, actorPhone: string | null): Promise<Role | null> {
-    if (!actorPhone) return null;
-    const m = await this.d.store.getMember(shopId, actorPhone);
-    return m && !m.removed_at ? m.role : null;
+  /** User reads require an active member; the service token alone is not a shop entitlement. */
+  private async readerRole(shopId: string, actorPhone: string | null): Promise<Role> {
+    if (!actorPhone) throw forbidden("actor_required", "Identité de lecture requise.");
+    return (await this.requireMember(shopId, actorPhone)).role;
   }
 
   private phone(o: Body, key: string): string {
@@ -991,16 +990,19 @@ export class CommerceService {
     });
   }
 
-  async listDebts(shopId: string): Promise<Result> {
+  async listDebts(shopId: string, actorPhone: string | null): Promise<Result> {
     await this.loadShop(shopId);
+    const role = await this.readerRole(shopId, actorPhone);
+    assertCan(canSeeMargins(role), "Les créances sont réservées au patron et aux gérants.");
     const debts = (await this.d.store.debtBalances(shopId)).filter((b) => b.balance > 0);
     return { status: 200, body: { debts } };
   }
 
   // ───────────────────────── lectures ─────────────────────────
 
-  async getStock(shopId: string, q: string | null): Promise<Result> {
+  async getStock(shopId: string, q: string | null, actorPhone: string | null): Promise<Result> {
     await this.loadShop(shopId);
+    await this.readerRole(shopId, actorPhone);
     const products = await this.d.store.listProducts(shopId);
     const stock = await this.d.store.stock(shopId);
     let selected = products;
@@ -1039,7 +1041,7 @@ export class CommerceService {
     };
   }
 
-  /** Sales of a period. Owner and manager see every sale; anyone else only their own (none without an actor). */
+  /** Sales of a period. Active owner/manager see every sale; active sellers only their own. */
   async listSales(shopId: string, periodRaw: string | null, dateRaw: string | null, sellerRaw: string | null, productRaw: string | null, actorPhone: string | null): Promise<Result> {
     const shop = await this.loadShop(shopId);
     const period = v.period(periodRaw);
