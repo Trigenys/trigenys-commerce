@@ -37,8 +37,8 @@ export function allowedActions(role: Role): string[] {
   const staff = canSeeMargins(role);
   return [
     "movement.record", "product.create", "debt.record", "cancel.own", "member.rename_self",
-    "stock.read", "debts.read", "sales.read", "summary.read",
-    ...(staff ? ["product.cost", "expense.record", "settings.update", "cancel.any", "margins.read"] : []),
+    "stock.read", "sales.read", "summary.read",
+    ...(staff ? ["debts.read", "product.cost", "expense.record", "settings.update", "cancel.any", "margins.read"] : []),
     ...ROLES.filter((t) => canManageMember(role, t)).flatMap((t) => [`member.add.${t}`, `member.remove.${t}`, `member.rename.${t}`]),
   ];
 }
