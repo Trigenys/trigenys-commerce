@@ -914,6 +914,8 @@ export class CommerceService {
         source: "cancel",
         cancels_id: original.id,
         customer: original.customer,
+        // ADR-0001: correct the original business period, while keeping the actual cancellation time.
+        business_date: original.business_date,
         created_at: now.toISOString(),
         occurred_at: now.toISOString(),
       };
