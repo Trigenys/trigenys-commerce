@@ -346,3 +346,36 @@ describe("Superadmin (ADR-0002)", () => {
     assert.throws(() => h.d1.db.prepare("DELETE FROM admin_audit").run(), /append-only/);
   });
 });
+
+describe("Inscription sans coordonnées", () => {
+  it("prépare, complète, valide sans compte ni envoi prématuré", async () => {
+    const h = admin();
+    const before = count(h,"accounts");
+    const create = {request_id:"deferred",author_phone:ADMIN,shop_name:"Parfurama"};
+    const d = await h.call("POST","/v1/admin/drafts",create);
+    assert.equal(d.status,201);
+    assert.equal(d.body.owner_phone,null);
+    const id=d.body.draft_id;
+    assert.equal((await h.call("POST","/v1/admin/drafts",create)).body.duplicate,true);
+    const added=await lines(h,id,1,[{op:"add",line:{type:"product",name:"Fiole 30 ml",unit:"pièce",stock:12}}]);
+    assert.equal(added.status,200);
+    const commit = (version:number) => h.call("POST",`/v1/admin/drafts/${id}/commit`,{request_id:"commit-"+version,author_phone:ADMIN,version});
+    assert.equal((await commit(2)).body.error.code,"owner_phone_required");
+    assert.equal(count(h,"accounts"),before);
+    assert.equal(h.notify.sent.length,0);
+    const contact = {request_id:"contact",author_phone:ADMIN,version:2,owner_phone:OWNER,owner_name:"Awa"};
+    const path=`/v1/admin/drafts/${id}/contact`;
+    assert.equal((await h.call("POST",path,{...contact,author_phone:SELLER})).status,403);
+    const saved=await h.call("POST",path,contact);
+    assert.equal(saved.status,200);
+    assert.equal(saved.body.version,3);
+    assert.equal(saved.body.lines.length,1);
+    assert.equal((await h.call("POST",path,contact)).body.duplicate,true);
+    assert.equal((await h.call("POST",path,{...contact,request_id:"stale"})).body.error.code,"version_conflict");
+    assert.equal(count(h,"accounts"),before);
+    assert.equal((await commit(3)).status,201);
+    assert.equal(count(h,"accounts"),before+1);
+    assert.equal(h.notify.sent.length,0);
+    assert.equal((await h.call("POST",path,{...contact,request_id:"late",version:4})).body.error.code,"draft_not_editable");
+  });
+});

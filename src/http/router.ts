@@ -44,6 +44,7 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", pattern: re("/v1/admin/drafts"), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCreateDraft(b)) },
   { method: "GET", pattern: re("/v1/admin/drafts"), callers: ELI, run: (s, c) => s.adminListDrafts(c.author) },
   { method: "GET", pattern: re(`/v1/admin/drafts/${ID}`), callers: ELI, run: (s, c) => s.adminGetDraft(c.params[0]!, c.author) },
+  { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/contact`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminDraftContact(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/lines`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminDraftLines(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/cancel`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCancelDraft(c.params[0]!, b)) },
   { method: "POST", pattern: re(`/v1/admin/drafts/${ID}/commit`), callers: ELI, run: (s, c) => c.body().then((b) => s.adminCommitDraft(c.params[0]!, b)) },

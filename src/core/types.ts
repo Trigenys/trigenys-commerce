@@ -136,7 +136,7 @@ export type DraftLine = { id: string } & (
 export interface OnboardingDraft {
   id: string;
   created_by: string;
-  owner_phone: string;
+  owner_phone: string | null;
   owner_name: string | null;
   shop_name: string;
   lines: DraftLine[];

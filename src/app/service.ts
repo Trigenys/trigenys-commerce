@@ -365,9 +365,9 @@ export class CommerceService {
     const o = v.asObject(raw);
     const actor = await this.adminActor(o, "admin.draft.create", {});
     const requestId = v.requestId(o);
-    const cmd = { owner_phone: this.phone(o, "owner_phone"), owner_name: v.optStr(o, "owner_name", 80), shop_name: v.str(o, "shop_name", { max: 80 }) };
+    const cmd = { owner_phone: v.optPhone(o, "owner_phone", this.d.config.defaultCountryCode), owner_name: v.optStr(o, "owner_name", 80), shop_name: v.str(o, "shop_name", { max: 80 }) };
     return this.idempotent("admin:draft", requestId, { ...cmd, author_phone: actor }, async () => {
-      await this.assertNoAccount(cmd.owner_phone);
+      if (cmd.owner_phone) await this.assertNoAccount(cmd.owner_phone);
       const at = this.now().toISOString();
       const draft: OnboardingDraft = {
         id: this.d.ids.next("drf"), created_by: actor, ...cmd, lines: [], next_line: 1, status: "draft", version: 1,
@@ -378,6 +378,30 @@ export class CommerceService {
         body: { draft_id: draft.id, status: draft.status, version: draft.version, ...cmd, lines: [] },
         ops: [{ t: "draft", draft, insert: true }, this.auditOp(actor, "admin.draft.create", { draft: draft.id }, requestId)],
       };
+    });
+  }
+
+  /** Complete contact information without creating an account; retain the same draft and lines. */
+  async adminDraftContact(draftId: string, raw: unknown): Promise<Result> {
+    const o = v.asObject(raw);
+    const actor = await this.adminActor(o, "admin.draft.contact", { draft: draftId });
+    const requestId = v.requestId(o);
+    const version = draftVersion(o);
+    const owner_phone = this.phone(o, "owner_phone");
+    const hasName = Object.hasOwn(o, "owner_name");
+    const owner_name = hasName ? v.optStr(o, "owner_name", 80) : null;
+    return this.idempotent(`admin:contact:${draftId}`, requestId, { version, owner_phone, owner_name, hasName, author_phone: actor }, async () => {
+      const d = await this.loadDraft(draftId);
+      if (d.status !== "draft") throw draftNotEditable();
+      if (d.version !== version) throw versionConflict(d.version);
+      await this.assertNoAccount(owner_phone);
+      if (d.lines.some(l => l.type === "member" && l.phone === owner_phone)) {
+        throw new DomainError("member_exists", 400, "Ce numéro figure déjà parmi les membres du brouillon.");
+      }
+      const updated: OnboardingDraft = { ...d, owner_phone, owner_name: hasName ? owner_name : d.owner_name,
+        version: d.version + 1, updated_at: this.now().toISOString() };
+      return { status: 200, body: this.recap(updated),
+        ops: [{ t: "draft", draft: updated, insert: false }, this.auditOp(actor, "admin.draft.contact", { draft: draftId }, requestId)] };
     });
   }
 
@@ -479,12 +503,13 @@ export class CommerceService {
       if (d.status === "committed") throw new DomainError("draft_committed", 409, "Ce brouillon est déjà validé.", { account_id: d.account_id, shop_id: d.shop_id });
       if (d.status === "cancelled") throw new DomainError("draft_cancelled", 409, "Ce brouillon a été annulé.");
       if (d.version !== version) throw versionConflict(d.version);
+      if (!d.owner_phone) throw new DomainError("owner_phone_required", 400, "Renseignez le numéro WhatsApp du propriétaire avant de valider.");
       const problems = draftProblems(d);
       if (problems.length) throw new DomainError("draft_invalid", 400, "Le brouillon contient des erreurs : corrigez-les avant de valider.", { problems });
       await this.assertNoAccount(d.owner_phone);
 
       // Ids derive from the draft: a retried commit re-uses the same account for the trial.
-      const opened = await this.openAccount(`draft:${d.id}`, d);
+      const opened = await this.openAccount(`draft:${d.id}`, { ...d, owner_phone: d.owner_phone });
       const accountId = String(opened.body["account_id"]);
       const shopId = String(opened.body["shop_id"]);
       const memberLines = d.lines.filter((l) => l.type === "member");
@@ -574,7 +599,7 @@ export class CommerceService {
     return {
       status: 200,
       body: {
-        text: composeWelcome(d.shop_name, d.owner_name), to_masked: `••${d.owner_phone.slice(-2)}`, sent: d.welcome_sent_at !== null,
+        text: composeWelcome(d.shop_name, d.owner_name), to_masked: d.owner_phone ? `••${d.owner_phone.slice(-2)}` : null, sent: d.welcome_sent_at !== null,
         ...(d.welcome_sent_at ? { sent_at: d.welcome_sent_at } : {}),
       },
     };
@@ -587,7 +612,7 @@ export class CommerceService {
     const requestId = v.requestId(o);
     return this.idempotent(`admin:welcome:${draftId}`, requestId, { author_phone: actor }, async () => {
       const d = await this.loadDraft(draftId);
-      if (d.status !== "committed" || !d.account_id) throw new DomainError("draft_not_committed", 409, "Validez d'abord le brouillon.");
+      if (d.status !== "committed" || !d.account_id || !d.owner_phone) throw new DomainError("draft_not_committed", 409, "Validez d'abord le brouillon.");
       if (d.welcome_sent_at) throw new DomainError("welcome_already_sent", 409, "Le message de bienvenue a déjà été envoyé.", { sent_at: d.welcome_sent_at });
       try {
         await this.d.notify.send({ tenant_id: d.account_id, to: d.owner_phone, idempotency_key: `welcome:${d.id}`, text: composeWelcome(d.shop_name, d.owner_name) });
