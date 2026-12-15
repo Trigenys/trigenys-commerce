@@ -715,6 +715,27 @@ describe("bilans", () => {
     assert.ok(h.logs.some((l) => l.includes('"e":"chart_failed"') && l.includes(shop_id)), "échec du graphique journalisé");
   });
 
+  it("GET /summary : chart_url seulement si features.charts, identique au bilan envoyé, null sans vente", async () => {
+    const { h, shop_id, account_id } = await activeDay();
+    const url = `/v1/shops/${shop_id}/summary?period=day&date=2026-12-09`;
+    assert.equal((await h.call("GET", url, undefined, { actor: OWNER })).body.chart_url, null, "sans features.charts : pas d'image");
+    assert.equal(h.charts.specs.length, 0);
+
+    h.entitlement.charts = true;
+    const a = (await h.call("GET", url, undefined, { actor: OWNER })).body.chart_url;
+    const b = (await h.call("GET", url, undefined, { actor: SELLER })).body.chart_url;
+    assert.ok(a?.startsWith(`https://charts.example/summary:${shop_id}:day:2026-12-09:chart:`));
+    assert.equal(b, a, "relecture : même image");
+    await h.call("POST", "/v1/jobs/summary", { request_id: "j", account_id, shop_id, period: "day", date: "2026-12-09" }, { token: TOKEN_NOTIFY });
+    assert.equal(h.notify.sent[0]!.media?.url, a, "même image que le bilan WhatsApp");
+
+    assert.equal((await h.call("GET", `/v1/shops/${shop_id}/summary?period=day&date=2026-12-01`, undefined, { actor: OWNER })).body.chart_url, null, "aucune vente : pas d'image");
+    h.charts.fail = true;
+    const r = await h.call("GET", `/v1/shops/${shop_id}/summary?period=week&date=2026-12-09`, undefined, { actor: OWNER });
+    assert.equal(r.status, 200, "charts en panne : le bilan répond quand même");
+    assert.equal(r.body.chart_url, null);
+  });
+
   it("graphique rejoué après une nouvelle vente : nouvelle image, pas de conflit chez charts", async () => {
     const { h, shop_id, account_id } = await activeDay();
     h.entitlement.charts = true;

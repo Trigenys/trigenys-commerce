@@ -1060,8 +1060,23 @@ export class CommerceService {
         view,
         figures: view === "full" ? figures : sellerFigures(figures),
         text: composeSummary(period, date, figures, view),
+        chart_url: await this.summaryChartUrl(shop, period, date, figures),
       },
     };
+  }
+
+  /** Same image as the scheduled summary (same charts request_id), only when the plan has charts; never fails the read. */
+  private async summaryChartUrl(shop: Shop, period: Period, date: string, f: SummaryFigures): Promise<string | null> {
+    if (!this.d.charts) return null;
+    let ent: Entitlement | null;
+    try {
+      ent = await this.entitlementOf(shop.account_id);
+    } catch {
+      return null; // entitlement unavailable: the read still answers, without a chart
+    }
+    if (!ent?.features.charts || ent.state === "dormant") return null;
+    const chart = await this.chartFor(shop, period, date, f, `summary:${shop.id}:${period}:${date}`);
+    return chart?.url ?? null;
   }
 
   /** Sales of a period. Owner and manager see every sale; anyone else only their own (none without an actor). */
