@@ -33,11 +33,12 @@ describe("lectures liées à un membre actif (AG-03)", () => {
     assert.equal(stock.status, 200);
     assert.equal("cost" in stock.body.stock[0], false);
     assert.equal((await h.call("GET", `/v1/shops/${shop_id}/debts`, undefined, { actor: SELLER })).status, 403);
-    const summary = await h.call("GET", `/v1/shops/${shop_id}/summary`, undefined, { actor: SELLER });
+    const summary = await h.call("GET", `/v1/shops/${shop_id}/summary?period=day`, undefined, { actor: SELLER });
+    assert.equal(summary.status, 200);
     assert.equal(summary.body.view, "seller");
-    const sales = await h.call("GET", `/v1/shops/${shop_id}/sales`, undefined, { actor: SELLER });
+    const sales = await h.call("GET", `/v1/shops/${shop_id}/sales?period=day`, undefined, { actor: SELLER });
     assert.equal(sales.status, 200);
-    const other = await h.call("GET", `/v1/shops/${shop_id}/sales?seller=${encodeURIComponent(OWNER)}`, undefined, { actor: SELLER });
+    const other = await h.call("GET", `/v1/shops/${shop_id}/sales?period=day&seller=${encodeURIComponent(OWNER)}`, undefined, { actor: SELLER });
     assert.equal(other.status, 403);
   });
 
