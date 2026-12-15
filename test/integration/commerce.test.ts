@@ -183,7 +183,7 @@ describe("produits et mouvements", () => {
     assert.equal(b.status, 201);
     assert.equal(b.body.movement_ids.length, 2);
 
-    const s = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`);
+    const s = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`, undefined, { actor: OWNER });
     assert.equal(s.body.stock[0].qty, 15);
     assert.equal(s.body.stock[0].below_threshold, false);
     assert.equal("cost" in s.body.stock[0], false, "le stock ne montre jamais le coût");
@@ -215,7 +215,7 @@ describe("produits et mouvements", () => {
     assert.equal(again.body.duplicate, true);
     assert.deepEqual(again.body.movement_ids, first.body.movement_ids);
     assert.equal(h.d1.writes, writes);
-    const s = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`);
+    const s = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`, undefined, { actor: OWNER });
     assert.equal(s.body.stock[0].qty, 10);
   });
 
@@ -267,7 +267,7 @@ describe("produits et mouvements", () => {
 
 describe("recette 10/12 : quantités, réceptions multiproduits, request_id", () => {
   const stockOf = async (h: ReturnType<typeof makeHarness>, shop: string, q: string) =>
-    ((await h.call("GET", `/v1/shops/${shop}/stock?q=${q}`)).body.stock[0]?.qty as number | undefined) ?? 0;
+    ((await h.call("GET", `/v1/shops/${shop}/stock?q=${q}`, undefined, { actor: OWNER })).body.stock[0]?.qty as number | undefined) ?? 0;
 
   it("5,7 savons en pièce : 422 fractional_quantity, rien d'écrit, même pour la ligne valide", async () => {
     const h = makeHarness();
@@ -440,8 +440,8 @@ describe("abonnement (entitlement)", () => {
         assert.equal(r.body.error.code, "read_only");
       }
       assert.equal(h.d1.writes, before);
-      assert.equal((await h.call("GET", `/v1/shops/${shop_id}/stock`)).status, 200);
-      assert.equal((await h.call("GET", `/v1/shops/${shop_id}/summary?period=day`)).status, 200);
+      assert.equal((await h.call("GET", `/v1/shops/${shop_id}/stock`, undefined, { actor: OWNER })).status, 200);
+      assert.equal((await h.call("GET", `/v1/shops/${shop_id}/summary?period=day`, undefined, { actor: OWNER })).status, 200);
     });
   }
 
@@ -516,7 +516,7 @@ describe("dépenses et dettes", () => {
     await h.call("POST", `/v1/shops/${shop_id}/debts`, { request_id: "d1", who: "Paul", amount: 5000, direction: "owed_to_us" });
     const part = await h.call("POST", `/v1/shops/${shop_id}/debts`, { request_id: "d2", who: "paul", amount: 2000, direction: "owed_to_us", kind: "repayment" });
     assert.equal(part.body.balance, 3000);
-    const list = await h.call("GET", `/v1/shops/${shop_id}/debts`);
+    const list = await h.call("GET", `/v1/shops/${shop_id}/debts`, undefined, { actor: OWNER });
     assert.equal(list.body.debts.length, 1);
     assert.equal(list.body.debts[0].balance, 3000);
   });
@@ -620,7 +620,8 @@ describe("bilans", () => {
     const anon = await h.call("GET", `/v1/shops/${shop_id}/summary?period=day&date=2026-12-09`);
     const owner = await h.call("GET", `/v1/shops/${shop_id}/summary?period=day&date=2026-12-09`, undefined, { actor: OWNER });
     assert.equal(seller.body.view, "seller");
-    assert.equal(anon.body.view, "seller", "sans acteur : vue la plus restreinte");
+    assert.equal(anon.status, 403, "sans acteur : lecture interdite");
+    assert.equal(anon.body.error.code, "actor_required");
     assert.equal(owner.body.view, "full");
     assert.match(owner.body.text, /Bénéfice/);
     assert.match(owner.body.text, /5 000 XAF/);
@@ -631,7 +632,7 @@ describe("bilans", () => {
 
   it("période invalide : 400", async () => {
     const { h, shop_id } = await activeDay();
-    const r = await h.call("GET", `/v1/shops/${shop_id}/summary?period=year`);
+    const r = await h.call("GET", `/v1/shops/${shop_id}/summary?period=year`, undefined, { actor: OWNER });
     assert.equal(r.status, 400);
   });
 
@@ -802,7 +803,7 @@ describe("HTTP : authentification et format d'erreur", () => {
 
   it("boutique inconnue : 404 ; JSON invalide : 400 ; route inconnue : 404", async () => {
     const h = makeHarness();
-    assert.equal((await h.call("GET", "/v1/shops/shop_nope/stock")).status, 404);
+    assert.equal((await h.call("GET", "/v1/shops/shop_nope/stock", undefined, { actor: OWNER })).status, 404);
     const res = await fetchRaw(h, "POST", "/v1/accounts", "{pas du json");
     assert.equal(res.status, 400);
     assert.equal((await h.call("GET", "/v1/inconnu")).status, 404);
@@ -940,14 +941,14 @@ describe("historique des ventes", () => {
     assert.deepEqual(byProduct.body.sales.map((s: { product: string }) => s.product), ["Riz", "Riz"]);
   });
 
-  it("le vendeur ne voit que ses ventes ; sans acteur, rien", async () => {
+  it("le vendeur ne voit que ses ventes ; sans acteur ou sans appartenance, refus", async () => {
     const { get } = await day();
     const own = await get("", SELLER);
     assert.equal(own.body.sales.length, 2);
     assert.ok(own.body.sales.every((s: { seller_phone: string }) => s.seller_phone === SELLER));
     assert.equal((await get(`&seller=${encodeURIComponent(MANAGER)}`, SELLER)).status, 403);
-    assert.equal((await get("")).body.sales.length, 0);
-    assert.equal((await get("", STRANGER)).body.sales.length, 0);
+    assert.equal((await get("")).status, 403);
+    assert.equal((await get("", STRANGER)).status, 403);
   });
 
   it("paramètres invalides : 400", async () => {
