@@ -29,7 +29,7 @@ export const receivesReports = canSeeMargins;
  */
 /** Platform actions of a Superadmin (ADR-0002); never derived from a shop role. */
 export const ADMIN_ACTIONS: readonly string[] = [
-  "admin.draft.create", "admin.draft.read", "admin.draft.lines", "admin.draft.cancel", "admin.draft.commit",
+  "admin.draft.create", "admin.draft.read", "admin.draft.contact", "admin.draft.lines", "admin.draft.cancel", "admin.draft.commit",
   "admin.welcome.preview", "admin.welcome.send", "admin.plan.grant", "admin.accounts.search",
 ];
 

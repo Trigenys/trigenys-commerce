@@ -142,8 +142,8 @@ export class D1Store implements Store {
               x.id, x.created_by, x.owner_phone, x.owner_name, x.shop_name, lines, x.next_line, x.status, x.version, x.account_id, x.shop_id, x.committed_at, x.welcome_sent_at, x.created_at, x.updated_at,
             )]
           : [this.q(
-              "UPDATE onboarding_drafts SET lines = ?, next_line = ?, status = ?, version = ?, account_id = ?, shop_id = ?, committed_at = ?, updated_at = ? WHERE id = ?",
-              lines, x.next_line, x.status, x.version, x.account_id, x.shop_id, x.committed_at, x.updated_at, x.id,
+              "UPDATE onboarding_drafts SET owner_phone = ?, owner_name = ?, lines = ?, next_line = ?, status = ?, version = ?, account_id = ?, shop_id = ?, committed_at = ?, updated_at = ? WHERE id = ?",
+              x.owner_phone, x.owner_name, lines, x.next_line, x.status, x.version, x.account_id, x.shop_id, x.committed_at, x.updated_at, x.id,
             )];
       }
       case "draft_welcome":
@@ -310,7 +310,7 @@ function toMovement(r: Row): Movement {
 
 function toDraft(r: Row): OnboardingDraft {
   return {
-    id: s(r.id), created_by: s(r.created_by), owner_phone: s(r.owner_phone), owner_name: sn(r.owner_name), shop_name: s(r.shop_name),
+    id: s(r.id), created_by: s(r.created_by), owner_phone: sn(r.owner_phone), owner_name: sn(r.owner_name), shop_name: s(r.shop_name),
     lines: JSON.parse(s(r.lines)) as DraftLine[], next_line: n(r.next_line), status: s(r.status) as OnboardingDraft["status"], version: n(r.version),
     account_id: sn(r.account_id), shop_id: sn(r.shop_id), committed_at: sn(r.committed_at), welcome_sent_at: sn(r.welcome_sent_at),
     created_at: s(r.created_at), updated_at: s(r.updated_at),
