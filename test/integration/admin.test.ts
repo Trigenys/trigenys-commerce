@@ -129,7 +129,7 @@ describe("Superadmin (ADR-0002)", () => {
     }
     const day = (await h.call("GET", `/v1/shops/${shop_id}/summary?period=day&date=2026-12-09`, undefined, { actor: OWNER })).body.figures;
     assert.deepEqual([day.sales, day.purchases, day.expenses], [0, 0, 0]);
-    const stock = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`);
+    const stock = await h.call("GET", `/v1/shops/${shop_id}/stock?q=savon`, undefined, { actor: OWNER });
     assert.equal(stock.body.stock[0].qty, 12, "stock final = stock déclaré");
 
     const writes = h.d1.writes;
@@ -158,7 +158,7 @@ describe("Superadmin (ADR-0002)", () => {
     assert.equal(r.status, 201, JSON.stringify(r.body));
     const adjust = h.d1.db.prepare("SELECT qty FROM movements WHERE type = 'adjust' ORDER BY qty").all() as Array<{ qty: number }>;
     assert.deepEqual(adjust.map((a) => a.qty), [-6, 17]);
-    const qty = async (q: string) => (await h.call("GET", `/v1/shops/${r.body.shop_id}/stock?q=${q}`)).body.stock[0].qty;
+    const qty = async (q: string) => (await h.call("GET", `/v1/shops/${r.body.shop_id}/stock?q=${q}`, undefined, { actor: OWNER })).body.stock[0].qty;
     assert.equal(await qty("savon"), 5);
     assert.equal(await qty("riz"), 0);
   });
